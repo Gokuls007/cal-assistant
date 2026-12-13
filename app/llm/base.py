@@ -1,0 +1,68 @@
+"""Provider-neutral chat types and the LLM protocol the agent talks to.
+
+Messages have role user, assistant or tool. Assistant tool calls are `{id, name, arguments}`;
+tool results are `{tool_call_id, content}`. Each adapter converts to its own API shape.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Literal, Protocol
+
+Role = Literal["user", "assistant", "tool"]
+StopReason = Literal["end", "tool_use", "max_tokens", "refusal"]
+TextCallback = Callable[[str], Awaitable[None]]
+
+TEMPERATURE = 0.3  # used where the provider accepts it
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+    parse_error: str | None = None  # set when the provider sent arguments that aren't a JSON object
+
+
+@dataclass
+class Message:
+    role: Role
+    content: str = ""  # user/assistant text, or a tool result as JSON
+    tool_calls: list[ToolCall] = field(default_factory=list)  # assistant only
+    tool_call_id: str | None = None  # tool only
+    is_error: bool = False  # tool only
+    # Provider-native assistant content, replayed verbatim to the same provider
+    # (Anthropic thinking blocks must be sent back unchanged).
+    raw: Any = None
+    raw_provider: str | None = None
+
+
+@dataclass
+class LLMResponse:
+    message: Message  # role "assistant"
+    stop_reason: StopReason
+
+
+class LLMError(Exception):
+    """The model provider failed. `message` is safe to show the user."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class LLM(Protocol):
+    """What the agent needs from a model provider."""
+
+    provider: str
+    model: str
+
+    async def complete(
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[dict[str, Any]],
+        on_text: TextCallback | None = None,
+    ) -> LLMResponse:
+        """One model call. Streams text through `on_text` when given; returns the whole reply."""
+        ...

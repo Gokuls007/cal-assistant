@@ -17,6 +17,20 @@ from app.calcom import EventType, Profile
 
 MAX_SESSIONS = 200
 EVENT_TYPES_TTL_SECONDS = 300
+MAX_HISTORY = 40
+
+
+def trim_history(history: list[Any], limit: int = MAX_HISTORY) -> None:
+    """Keep about the last `limit` messages, cutting only where a user message starts.
+
+    Cutting anywhere else could separate a tool call from its result, which the APIs reject.
+    """
+    if len(history) <= limit:
+        return
+    for i in range(len(history) - limit, len(history)):
+        if getattr(history[i], "role", None) == "user":
+            del history[:i]
+            return
 
 
 @dataclass

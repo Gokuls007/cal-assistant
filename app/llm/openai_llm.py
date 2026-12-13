@@ -1,0 +1,134 @@
+"""OpenAI adapter on Chat Completions with tools, which Gemini, Groq and Ollama also speak.
+
+Point `OPENAI_BASE_URL` at any OpenAI-compatible endpoint. Some models (reasoning models in
+particular) reject a custom `temperature`; we then retry once without it and stop sending it.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import openai
+
+from app.llm.base import TEMPERATURE, LLMError, LLMResponse, Message, TextCallback, ToolCall
+
+_STOP = {"stop": "end", "tool_calls": "tool_use", "function_call": "tool_use", "length": "max_tokens",
+         "content_filter": "refusal"}
+
+
+def to_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Neutral tool schemas -> Chat Completions function tools."""
+    return [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                              "parameters": t["parameters"]}} for t in tools]
+
+
+def to_openai_messages(system: str, messages: list[Message]) -> list[dict[str, Any]]:
+    """Neutral history -> Chat Completions messages, system first."""
+    out: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for m in messages:
+        if m.role == "tool":
+            out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})
+        elif m.role == "assistant":
+            msg: dict[str, Any] = {"role": "assistant", "content": m.content or None}
+            if m.tool_calls:
+                msg["tool_calls"] = [{"id": c.id, "type": "function",
+                                      "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
+                                     for c in m.tool_calls]
+            elif not m.content:
+                msg["content"] = "(no reply)"
+            out.append(msg)
+        else:
+            out.append({"role": "user", "content": m.content})
+    return out
+
+
+def parse_arguments(raw: str) -> tuple[dict[str, Any], str | None]:
+    """Tool-call arguments string -> (dict, error)."""
+    try:
+        value = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {}, "arguments were not valid JSON"
+    if not isinstance(value, dict):
+        return {}, "arguments were not a JSON object"
+    return value, None
+
+
+class OpenAILLM:
+    """OpenAI or any OpenAI-compatible API, streaming text and accumulating tool calls."""
+
+    provider = "openai"
+
+    def __init__(self, api_key: str, model: str, base_url: str | None = None, *,
+                 client: openai.AsyncOpenAI | None = None) -> None:
+        self.model = model
+        self._client = client or openai.AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0)
+        self._send_temperature = True
+
+    async def complete(
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[dict[str, Any]],
+        on_text: TextCallback | None = None,
+    ) -> LLMResponse:
+        params: dict[str, Any] = {"model": self.model, "messages": to_openai_messages(system, messages),
+                                  "tools": to_openai_tools(tools), "stream": True}
+        try:
+            try:
+                return await self._stream(params, on_text)
+            except openai.BadRequestError as exc:
+                if not (self._send_temperature and "temperature" in str(exc.message).lower()):
+                    raise
+                self._send_temperature = False  # this model only allows the default
+                return await self._stream(params, on_text)
+        except openai.AuthenticationError as exc:
+            raise LLMError("The OpenAI API key was rejected. Check OPENAI_API_KEY.") from exc
+        except openai.NotFoundError as exc:
+            raise LLMError(f"The API doesn't know the model '{self.model}'.") from exc
+        except openai.RateLimitError as exc:
+            raise LLMError("The model is rate-limited right now. Try again in a moment.") from exc
+        except openai.BadRequestError as exc:
+            raise LLMError(f"The model request was rejected: {exc.message}") from exc
+        except openai.APIStatusError as exc:
+            raise LLMError("The model service had a problem. Try again in a moment.") from exc
+        except openai.APIConnectionError as exc:
+            raise LLMError("Couldn't reach the model service. Check OPENAI_BASE_URL and your connection.") from exc
+
+    async def _stream(self, params: dict[str, Any], on_text: TextCallback | None) -> LLMResponse:
+        if self._send_temperature:
+            params = {**params, "temperature": TEMPERATURE}
+        text: list[str] = []
+        calls: dict[int, dict[str, str]] = {}
+        finish = "stop"
+        stream = await self._client.chat.completions.create(**params)
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            if delta.content:
+                text.append(delta.content)
+                if on_text:
+                    await on_text(delta.content)
+            for tc in delta.tool_calls or []:
+                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                if tc.id:
+                    slot["id"] = tc.id
+                if tc.function and tc.function.name:
+                    slot["name"] += tc.function.name
+                if tc.function and tc.function.arguments:
+                    slot["arguments"] += tc.function.arguments
+            if choice.finish_reason:
+                finish = choice.finish_reason
+        tool_calls = []
+        for i in sorted(calls):
+            args, error = parse_arguments(calls[i]["arguments"])
+            tool_calls.append(ToolCall(id=calls[i]["id"] or f"call_{i}", name=calls[i]["name"], arguments=args,
+                                       parse_error=error))
+        stop = _STOP.get(finish, "end")
+        if tool_calls and stop == "end":
+            stop = "tool_use"
+        if stop == "refusal":
+            return LLMResponse(Message(role="assistant"), "refusal")
+        return LLMResponse(Message(role="assistant", content="".join(text).strip(), tool_calls=tool_calls), stop)

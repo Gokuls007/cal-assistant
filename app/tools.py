@@ -71,6 +71,7 @@ class ToolContext:
     profile: Profile
     fmt: TimeFmt
     now_fn: Callable[[], datetime] = utcnow
+    confirm_allowed: bool = True  # false while the model replies to a button click
 
     @classmethod
     async def load(
@@ -460,6 +461,8 @@ async def confirm_action(ctx: ToolContext, a: ConfirmArgs) -> ToolOutput:
     action = ctx.session.actions.get(a.action_id)
     if action is None:
         raise ToolError(f"There's no action {a.action_id}.")
+    if not ctx.confirm_allowed:
+        raise ToolError("Not now: only the user can approve actions, by clicking a card or saying yes.")
     result = await execute(action, cal=ctx.cal, fmt=ctx.fmt, now=ctx.now(), via="model",
                            current_turn=ctx.session.turn)
     events = [UIEvent("action_update", action.update_event())] if result.changed else []

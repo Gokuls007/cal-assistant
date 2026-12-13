@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_MODELS = {
     "anthropic": "claude-sonnet-5-5",
-    "openai": "gpt-5-mini",  # confirmed against OpenAI's docs in milestone 3
+    "openai": "gpt-6.1-terra",  # OpenAI's "fast and efficient" model with function calling (docs, Dec 2026)
 }
 
 

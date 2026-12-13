@@ -15,7 +15,8 @@ from typing import Any, Awaitable, Callable, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from app.actions import day_slots, execute, nearest_slots, slot_option
-from app.calcom import OOO_REASONS, Booking, CalComClient, CalComError, EventType, Profile, Slot, short_title, to_utc_iso
+from app.calcom import (OOO_REASONS, Booking, CalComClient, CalComError, EventType, Profile, Slot, join_url,
+                        short_title, to_utc_iso)
 from app.sessions import Session
 from app.timeutil import TimeFmt, local_datetime, parse_date, window, zone
 
@@ -396,7 +397,8 @@ def agenda_groups(bookings: list[Booking], fmt: TimeFmt, today: date) -> list[di
         title = short_title(b)
         groups[-1]["items"].append({
             "uid": b.uid, "time_label": fmt.time(b.start), "title": title, "who": _who(b),
-            "duration": b.duration, "status": b.status,
+            "duration": b.duration, "status": b.status, "start": to_utc_iso(b.start), "end": to_utc_iso(b.end),
+            "join": join_url(b),
             "ref": f"{title} with {_who(b)} on {fmt.short_date(b.start)} at {fmt.time(b.start)}"
                    if title != b.title else f"{title} on {fmt.short_date(b.start)} at {fmt.time(b.start)}",
         })

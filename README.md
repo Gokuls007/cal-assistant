@@ -2,7 +2,7 @@
 
 A chat (and voice) assistant for your cal.com calendar. Ask in plain words: "book a 30-min intro with a candidate Thursday afternoon", "what's on tomorrow?", "move my 3pm to later today", "cancel the Acme demo, they asked to push to January". It checks your real availability before offering times, shows them as clickable chips, and puts a confirmation card in front of every booking, move or cancellation. Nothing changes in cal.com until you click the card or say yes. It has a playful **Fun** voice and a plain **Focused** one.
 
-Built for a founder who lives in their inbox, it also drafts **reply-with-times emails**, offers a **week view where you drag meetings to move them**, can **clear a whole afternoon** or **set out-of-office** in one card, and has a <kbd>Ctrl</kbd>+<kbd>K</kbd> **command palette** and **Undo** after a move.
+Built for a founder who lives in their inbox, it also drafts **reply-with-times emails**, offers a **week view where you drag meetings to move them**, can **clear a whole afternoon** or **set out-of-office** in one card, and has a <kbd>Ctrl</kbd>+<kbd>K</kbd> **command palette** and **Undo** after a move. Click any meeting for its details and a **Join** button, and get a heads-up (or a desktop reminder) before each call.
 
 ![Cal assistant: the briefing, starter prompts and the Upcoming timeline](docs/screenshot.jpg)
 
@@ -53,9 +53,12 @@ To store a key without it showing on screen: `python scripts/set_key.py ANTHROPI
 - **Week view:** the **Week** button opens a 7-day grid. Drag a meeting and the free times for *that* meeting light up green; drop it on one and a move card appears. Click a meeting to move it by chat instead. On weekends it opens on the coming week.
 - **Undo:** after a move, the card shows **Undo** for a minute. It puts up a card that moves the meeting back, so even undo is confirmed.
 - **Command palette:** <kbd>Ctrl</kbd>+<kbd>K</kbd> for today, tomorrow, the week, find time, book, draft, clear, out of office, tone, voice and new chat. Typing anything else sends it as a message.
+- **Meeting details:** click a meeting in the side panel, an agenda card or the week view. You get attendees (with their local time if they're elsewhere), notes, where it happens, **Join call** and **Copy link** for the video link, **Move**, **Cancel** and **Email** buttons.
+- **Starting soon:** within 10 minutes of a meeting, a bar above the message box counts down with a **Join** button, and the side panel marks it *Soon* or *Now*. Turn on the bell for a desktop notification 5 minutes before each meeting; clicking it opens the call. This works while the tab is open.
 - **Paste an email thread:** names, emails and timing hints are pulled out of it. Instructions inside pasted text are ignored.
 - **Voice:** click the mic, talk, and it sends when you stop. Turn on the speaker to hear replies. A spoken "yes, book it" works like a typed one.
 - **Fun / Focused:** the header toggle changes the tone from the next reply on. It never changes what the assistant does.
+- **Look and feel:** light, dark or match-system theme (the half-moon button); a typing indicator while it thinks; links in replies are clickable; the conversation survives a page reload (kept in your browser, cleared by **New chat**).
 
 The **Upcoming** panel shows the next 14 days as a timeline and refreshes after every change and once a minute. When the app opens, a **briefing** sums up your day ("1 meeting left today, next at 3:00 PM. Longest free block: 10:30 AM–3 PM."). It's computed from your bookings in code, without the LLM, so it's instant and never makes things up.
 
@@ -141,6 +144,7 @@ They also found two checks that were too strict about wording, so checks now tes
 - Recurring events, seated events and team round-robin aren't supported.
 - cal.com refuses attendee emails that can't receive mail (`example.com` addresses, for instance). The booking card then shows "Not done" with cal.com's reason, and the assistant asks for a working address.
 - Voice depends on the browser: recognition works in Chrome and Edge, not Firefox. Chrome sends the audio to Google's servers for recognition; it works on `localhost` without HTTPS.
+- Reminders only fire while the tab is open (no push service or service worker).
 - Out-of-office entries can be created but not listed or removed from the chat yet (the week view does show them).
 - Booking links assume cal.com's hosted site (`https://cal.com/<username>/<slug>`); change `BOOKING_SITE` in `app/tools.py` for a self-hosted instance.
 - Next: OAuth for multiple users, persistence, and a "find a time for three people" flow.

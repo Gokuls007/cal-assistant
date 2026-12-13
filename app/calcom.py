@@ -134,6 +134,7 @@ class Booking:
     rescheduled_to_uid: str | None = None
     cancellation_reason: str | None = None
     booking_fields_responses: dict[str, Any] = field(default_factory=dict)
+    meeting_url: str | None = None
 
 
 OOO_REASONS = ("unspecified", "vacation", "travel", "sick", "public_holiday")
@@ -151,6 +152,38 @@ class OutOfOffice:
 
 
 # ---------------------------------------------------------------- parsing helpers
+
+
+_URL = re.compile(r"^https?://\S+$", re.I)
+_PLACES = {"daily": "Cal Video", "google:meet": "Google Meet", "zoom": "Zoom", "office365_video": "Microsoft Teams",
+           "msteams": "Microsoft Teams"}
+
+
+def join_url(b: Booking) -> str | None:
+    """The link to join the call, if the booking has one."""
+    for value in (b.meeting_url, b.location):
+        if value and _URL.match(value.strip()):
+            return value.strip()
+    return None
+
+
+def place_label(b: Booking) -> str:
+    """Where the meeting happens, for people: 'Cal Video', 'Zoom', an address or a phone number."""
+    loc = (b.location or "").strip()
+    if not loc:
+        return ""
+    if loc.startswith("integrations:"):
+        return _PLACES.get(loc.split(":", 1)[1], loc.split(":", 1)[1].replace("_", " ").title())
+    if _URL.match(loc):
+        host = re.sub(r"^https?://(www\.)?", "", loc).split("/")[0]
+        return {"app.cal.com": "Cal Video", "meet.google.com": "Google Meet", "zoom.us": "Zoom",
+                "teams.microsoft.com": "Microsoft Teams"}.get(host, host)
+    return loc
+
+
+def booking_notes(b: Booking) -> str:
+    note = b.booking_fields_responses.get("notes") if isinstance(b.booking_fields_responses, dict) else None
+    return str(note or b.description or "").strip()
 
 
 def to_utc_iso(value: datetime | date) -> str:
@@ -254,6 +287,7 @@ def parse_booking(raw: dict[str, Any]) -> Booking:
         event_type_id=event_type.get("id") or raw.get("eventTypeId"),
         event_type_slug=event_type.get("slug"),
         location=raw.get("location") or raw.get("meetingUrl"),
+        meeting_url=raw.get("meetingUrl") or None,
         attendees=tuple(_person(a) for a in raw.get("attendees") or [] if isinstance(a, dict)),
         guests=guests,
         hosts=tuple(_person(h) for h in raw.get("hosts") or [] if isinstance(h, dict)),

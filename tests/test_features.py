@@ -238,3 +238,58 @@ async def test_week_on_a_weekend_opens_the_coming_week():
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(rt)), base_url="http://test") as c:
         assert (await c.get("/api/week")).json()["start"] == "2026-12-14"
         assert (await c.get("/api/week", params={"start": "2026-12-13"})).json()["start"] == "2026-12-07"
+
+
+# ---------------------------------------------------------------- meeting details and join links
+
+
+def test_join_url_and_place_label():
+    from dataclasses import replace
+
+    from app.calcom import booking_notes, join_url, place_label
+    from evals.fake_cal import seed_bookings
+    b = seed_bookings()[0]
+    video = replace(b, location="https://app.cal.com/video/abc", meeting_url="https://app.cal.com/video/abc")
+    assert join_url(video) == "https://app.cal.com/video/abc" and place_label(video) == "Cal Video"
+    daily = replace(b, location="integrations:daily", meeting_url="https://app.cal.com/video/x")
+    assert join_url(daily) == "https://app.cal.com/video/x" and place_label(daily) == "Cal Video"
+    office = replace(b, location="221B Baker Street")
+    assert join_url(office) is None and place_label(office) == "221B Baker Street"
+    assert place_label(replace(b, location="https://meet.google.com/abc-defg")) == "Google Meet"
+    assert booking_notes(replace(b, booking_fields_responses={"notes": "Bring the deck"}, description="x")) == "Bring the deck"
+
+
+def test_parse_booking_keeps_the_meeting_url():
+    from app.calcom import parse_booking
+    from tests.conftest import booking_json
+    b = parse_booking(booking_json("bk9", location="integrations:daily", meetingUrl="https://app.cal.com/video/bk9"))
+    assert b.meeting_url == "https://app.cal.com/video/bk9"
+
+
+async def test_details_endpoint():
+    from dataclasses import replace
+    cal = FakeCal()
+    cal.store["bk_priya"] = replace(cal.store["bk_priya"], location="https://app.cal.com/video/p",
+                                    booking_fields_responses={"notes": "Founding engineer role. She asked about equity and the team."})
+    cal.store["bk_marco"] = replace(cal.store["bk_marco"], booking_fields_responses={"notes": "Roadmap check-in"})
+    async with client_for(cal) as c:
+        d = (await c.get("/api/bookings/bk_priya")).json()
+        marco = (await c.get("/api/bookings/bk_marco")).json()
+        missing = await c.get("/api/bookings/nope")
+    assert d["title"] == "Intro call" and d["when"] == "Thu, Dec 17 · 2:30–3:00 PM EST"
+    assert d["join"] == "https://app.cal.com/video/p" and d["place"] == "Cal Video"
+    assert d["attendees"] == [{"name": "Priya Shah", "email": "priya@shah.dev", "their_time": "7:30 PM GMT for them"}]
+    assert d["notes"].startswith("Founding engineer role.") and d["can_change"] and not d["past"]
+    assert marco["title"] == "Roadmap check-in" and marco["notes"] == ""  # a short note is the title; not shown twice
+    assert missing.status_code == 502 and "couldn't find" in missing.json()["error"]
+
+
+async def test_upcoming_items_carry_times_and_join_links():
+    from dataclasses import replace
+    cal = FakeCal()
+    cal.store["bk_marco"] = replace(cal.store["bk_marco"], location="https://app.cal.com/video/m")
+    async with client_for(cal) as c:
+        data = (await c.get("/api/upcoming")).json()
+    marco = data["groups"][0]["items"][0]
+    assert marco["join"] == "https://app.cal.com/video/m"
+    assert marco["start"] == "2026-12-14T20:00:00Z" and marco["end"] == "2026-12-14T20:30:00Z"

@@ -30,14 +30,43 @@ let mode = store.get('cal.mode') || 'fun';
 let busy = false;
 let knownUids = null; // uids in the side panel, to flash new ones
 const cards = new Map(); // action_id -> card element
+const LOG_MAX_ENTRIES = 60, LOG_MAX_CHARS = 400000;
+const NO_REPLAY = new Set(['refresh_upcoming', 'done']);
+let chatLog = [];
+let replaying = false;
+const logKey = () => `cal.log.${sessionId}`;
+function saveLog() {
+  if (replaying) return;
+  while (chatLog.length > LOG_MAX_ENTRIES) chatLog.shift();
+  let text = JSON.stringify(chatLog);
+  while (text.length > LOG_MAX_CHARS && chatLog.length > 1) { chatLog.shift(); text = JSON.stringify(chatLog); }
+  store.set(logKey(), text);
+}
+function restoreLog() {
+  try { chatLog = JSON.parse(store.get(logKey()) || '[]'); } catch (e) { chatLog = []; }
+  if (!Array.isArray(chatLog) || !chatLog.length) { chatLog = []; return; }
+  replaying = true;
+  for (const entry of chatLog) {
+    if (entry.u !== undefined) addUser(entry.u);
+    else if (entry.e) { const t = new Turn(botEl(), null, null); for (const [k, d] of entry.e) if (!NO_REPLAY.has(k)) t.handle(k, d); t.stopTyping(); }
+  }
+  replaying = false;
+  const note = document.createElement('div'); note.className = 'restored'; note.textContent = 'Earlier in this chat';
+  log.querySelector('.msg')?.before(note);
+  requestAnimationFrame(() => { log.style.scrollBehavior = 'auto'; log.scrollTop = log.scrollHeight; log.style.scrollBehavior = ''; });
+}
 
 // ---------------------------------------------------------------- tiny safe markdown
 
+const URL_RE = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
 function inline(s) {
+  const links = [];
+  s = s.replace(URL_RE, u => { links.push(u); return `\u0000${links.length - 1}\u0000`; });
   return s
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(])\*(?!\s)([^*]+?)\*(?=[\s).,!?;:]|$)/g, '$1<em>$2</em>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => `<a href="${links[i]}" target="_blank" rel="noopener noreferrer">${links[i].replace(/^https?:\/\//, '')}</a>`);
 }
 function md(src) {
   const out = [];
@@ -73,6 +102,7 @@ function addUser(text) {
   const el = document.createElement('div'); el.className = 'msg user';
   const b = document.createElement('div'); b.className = 'bubble'; b.textContent = text;
   el.append(b); log.append(el); scrollDown();
+  if (!replaying) { chatLog.push({ u: text }); saveLog(); }
 }
 function botEl() {
   $('#empty').hidden = true;
@@ -183,7 +213,15 @@ function errorBox(el, message, retry) {
 // ---------------------------------------------------------------- one streamed turn
 
 class Turn {
-  constructor(el, retry) { this.el = el; this.retry = retry; this.textEl = null; this.buf = ''; this.trace = null; this.done = false; this.spoken = []; this.summary = ''; this.failed = ''; }
+  constructor(el, retry, record = []) {
+    this.el = el; this.retry = retry; this.textEl = null; this.buf = ''; this.trace = null; this.done = false; this.spoken = []; this.summary = ''; this.failed = '';
+    this.record = record;
+    if (record) { chatLog.push({ e: record }); }
+    this.typing = document.createElement('div'); this.typing.className = 'typing'; this.typing.setAttribute('aria-label', 'Thinking');
+    this.typing.innerHTML = '<i></i><i></i><i></i>';
+    el.append(this.typing);
+  }
+  stopTyping() { if (this.typing) { this.typing.remove(); this.typing = null; } }
   status(d) {
     if (!this.trace) { this.trace = document.createElement('ul'); this.trace.className = 'trace'; this.el.prepend(this.trace); }
     let li = [...this.trace.children].find(x => x.dataset.id === d.id);
@@ -203,6 +241,14 @@ class Turn {
     scrollDown();
   }
   handle(type, d) {
+    if (type !== 'done') this.stopTyping();
+    if (this.record && !replaying) {
+      if (type === 'text' && this.record.length && this.record[this.record.length - 1][0] === 'text') {
+        const last = this.record[this.record.length - 1][1];
+        this.record[this.record.length - 1][1] = { text: (last.text ?? last.delta ?? '') + (d.delta ?? d.text ?? '') };
+      } else this.record.push([type, d]);
+      if (type === 'done' || type === 'error') saveLog();
+    }
     switch (type) {
       case 'status': return this.status(d);
       case 'text': return this.text(d);
@@ -223,7 +269,7 @@ class Turn {
       case 'action_update': return updateCard(this.el, d);
       case 'refresh_upcoming': week.refresh(); return loadUpcoming();
       case 'error': this.textEl = null; this.failed = d.message || 'Something went wrong.'; return errorBox(this.el, this.failed, this.retry);
-      case 'done': this.done = true; return;
+      case 'done': this.done = true; this.stopTyping(); return;
     }
   }
 }
@@ -263,6 +309,8 @@ async function stream(url, body, turn) {
     console.error(e);
   }
   if (!turn.done) turn.handle('error', { message: 'The connection dropped before I finished.' });
+  turn.stopTyping();
+  saveLog();
 }
 
 async function send(text, ref = null, { echo = true } = {}) {
@@ -459,12 +507,15 @@ async function loadUpcoming() {
       html += `<h4>${esc(g.label)}</h4><div class="tl">`;
       for (const b of g.items) {
         const fresh = knownUids && !knownUids.has(b.uid);
-        html += `<div class="ri${fresh ? ' new' : ''}" style="--c:${hue(b.title + b.who)}" data-uid="${esc(b.uid)}" data-ref="${esc(b.ref)}"><div><span class="rt">${esc(b.time_label)}</span>${esc(b.title)}<small>${esc(b.who)}${b.duration ? ` · ${esc(b.duration)} min` : ''}</small></div>`
+        const live = b.start ? soonState(b.start, b.end) : 'later';
+        const pill = live === 'now' ? '<span class="live">Now</span>' : live === 'soon' ? '<span class="live soon">Soon</span>' : '';
+        html += `<div class="ri${fresh ? ' new' : ''}" style="--c:${hue(b.title + b.who)}" data-uid="${esc(b.uid)}" data-ref="${esc(b.ref)}" tabindex="0" role="button" aria-label="${esc(b.title)} with ${esc(b.who)}, ${esc(b.time_label)}. Open details"><div><span class="rt">${esc(b.time_label)}${pill}</span>${esc(b.title)}<small>${esc(b.who)}${b.duration ? ` · ${esc(b.duration)} min` : ''}</small></div>`
           + `<div class="x"><button type="button" data-do="move" title="Move" aria-label="Move ${esc(b.title)}">${icon('clock')}</button><button type="button" data-do="cancel" title="Cancel" aria-label="Cancel ${esc(b.title)}">${icon('x')}</button></div></div>`;
       }
       html += '</div>';
     }
     list.innerHTML = html || '<p class="none">Nothing in the next two weeks. Enjoy the quiet.</p>';
+    soon.setItems(data.groups.flatMap(g => g.items));
     const count = $('#railCount');
     count.hidden = !data.count; count.textContent = data.count;
     showBriefing(data.briefing);
@@ -537,7 +588,7 @@ const week = (() => {
       for (const b of d.items) {
         const top = Math.max(0, (b.top - h0 * 60) * PX), h = Math.max(16, b.minutes * PX - 2);
         const cls2 = ['wev', b.past && 'past', b.pending && 'pending', h < 36 && 'tiny'].filter(Boolean).join(' ');
-        const hint = b.past ? '' : '. Drag to move, or press Enter to move it by chat';
+        const hint = b.past ? '. Press Enter for details' : '. Drag to move, or press Enter for details';
         html += `<div class="${cls2}" tabindex="0" role="button" data-uid="${esc(b.uid)}" data-ref="${esc(b.ref)}" data-title="${esc(b.title)}" data-min="${b.minutes}" style="top:${top}px;height:${h}px;--c:${hue(b.title + b.who)}" aria-label="${esc(b.title)} with ${esc(b.who)}, ${esc(d.dow)} ${esc(b.time_label)}${hint}"><b>${esc(b.title)}</b><span>${esc(b.time_label)} · ${esc(b.who)}</span></div>`;
       }
       html += '</div></div>';
@@ -600,7 +651,8 @@ const week = (() => {
 
   grid.addEventListener('pointerdown', e => {
     const ev = e.target.closest('.wev');
-    if (!ev || ev.classList.contains('past') || e.button !== 0 || busy) return;
+    if (!ev || e.button !== 0) return;
+    if (ev.classList.contains('past') || busy) { drag = null; return; }
     e.preventDefault();
     try { ev.setPointerCapture(e.pointerId); } catch (err) { /* synthetic or already released pointer */ }
     drag = { ev, uid: ev.dataset.uid, x: e.clientX, y: e.clientY, grabY: e.clientY - ev.getBoundingClientRect().top,
@@ -628,6 +680,7 @@ const week = (() => {
     drag.ghost.classList.toggle('bad', !spot.ok);
     drag.ghost.querySelector('span').textContent = spot.ok ? `${clock(spot.minute)} · free` : 'Not free here';
   });
+  grid.addEventListener('click', e => { const ev = e.target.closest('.wev.past'); if (ev) pick(ev); });
   grid.addEventListener('pointerup', e => {
     if (!drag) return;
     const { ev, uid, moved, spot } = drag;
@@ -644,10 +697,8 @@ const week = (() => {
     const ev = e.target.closest('.wev');
     if (ev && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(ev); }
   });
-  function pick(ev) { // a click (no drag): move it by chat, like the side panel's Move button
-    if (ev.classList.contains('past') || busy) return;
-    close();
-    send(`Move ${ev.dataset.ref}`, ev.dataset.uid);
+  function pick(ev) { // a click (no drag): show its details, with Join, Move and Cancel
+    details.open(ev.dataset.uid);
   }
 
   $('#weekBtn').addEventListener('click', open);
@@ -657,6 +708,155 @@ const week = (() => {
   $('#weekNext').addEventListener('click', () => data && load(data.next));
   $('#weekToday').addEventListener('click', () => load(null));
   return { open, close, isOpen: () => !sheet.hidden, refresh: () => { if (!sheet.hidden && data) load(data.start); }, cancelDrag: endDrag };
+})();
+
+// ---------------------------------------------------------------- meeting details popover
+
+const details = (() => {
+  const box = $('#details'), scrim = $('#detScrim'), body = $('#detBody');
+  let opener = null, current = null;
+  async function open(uid) {
+    opener = document.activeElement;
+    week.close(); closeRail();
+    box.hidden = false; scrim.hidden = false;
+    $('#detTitle').textContent = 'Meeting'; $('#detWhen').textContent = '';
+    body.innerHTML = '<p class="none"><span class="spin" aria-hidden="true"></span> Loading…</p>';
+    $('#detClose').focus();
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(uid)}`);
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || `Server answered ${res.status}`);
+      current = d; render(d);
+    } catch (e) {
+      body.innerHTML = ''; const p = document.createElement('p'); p.className = 'none'; p.textContent = `Couldn't load that meeting. ${e.message || ''}`; body.append(p);
+    }
+  }
+  function close() {
+    if (box.hidden) return;
+    box.hidden = true; scrim.hidden = true; current = null;
+    if (opener && opener.focus && document.contains(opener)) opener.focus();
+  }
+  function render(d) {
+    $('#detTitle').textContent = d.title;
+    $('#detWhen').textContent = d.when;
+    box.style.setProperty('--c', hue(d.title + d.attendees.map(a => a.name || a.email).join(', ')));
+    const status = d.status !== 'accepted' ? `<span class="badge ${d.status === 'cancelled' || d.status === 'rejected' ? 'bad' : 'mute'}">${esc(d.status)}</span>` : '';
+    const live = soonState(d.start, d.end);
+    let html = '';
+    if (d.join && !d.past) html += `<div class="djoin"><a class="pri btn" href="${esc(d.join)}" target="_blank" rel="noopener noreferrer">${icon('video')}${live === 'now' ? 'Join now' : 'Join call'}</a><button type="button" data-dt="copy">${icon('link')}Copy link</button>${status}</div>`;
+    else if (status) html += `<div class="djoin">${status}</div>`;
+    if (d.place) html += `<div class="drow">${icon('pin')}<span>${esc(d.place)}${d.minutes ? ` · ${esc(d.minutes)} min` : ''}</span></div>`;
+    for (const a of d.attendees) {
+      html += `<div class="drow">${icon('user')}<span><b>${esc(a.name || a.email)}</b>${a.email ? ` <a href="mailto:${esc(a.email)}">${esc(a.email)}</a>` : ''}${a.their_time ? `<small>${esc(a.their_time)}</small>` : ''}</span></div>`;
+    }
+    if (d.guests.length) html += `<div class="drow">${icon('user')}<span>Guests: ${d.guests.map(esc).join(', ')}</span></div>`;
+    if (d.notes) html += `<div class="drow">${icon('note')}<span class="dnotes">${esc(d.notes)}</span></div>`;
+    const emails = d.attendees.map(a => a.email).filter(Boolean);
+    html += '<div class="acts">';
+    if (d.can_change) html += `<button type="button" class="pri" data-dt="move">${icon('clock')}Move</button><button type="button" data-dt="cancel">${icon('x')}Cancel</button>`;
+    if (emails.length) html += `<a class="btn" href="mailto:${emails.map(encodeURIComponent).join(',')}?subject=${encodeURIComponent(d.title)}">${icon('mail')}Email ${emails.length > 1 ? 'everyone' : (d.attendees[0].name || 'them').split(' ')[0]}</a>`;
+    html += '</div>';
+    body.innerHTML = html;
+  }
+  body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-dt]');
+    if (!b || !current) return;
+    const d = current;
+    if (b.dataset.dt === 'copy') {
+      try { await navigator.clipboard.writeText(d.join); } catch (err) { /* clipboard blocked */ }
+      b.innerHTML = `${icon('check')}Copied`; setTimeout(() => { b.innerHTML = `${icon('link')}Copy link`; }, 1600);
+      return;
+    }
+    if (busy) return;
+    close();
+    send(`${b.dataset.dt === 'move' ? 'Move' : 'Cancel'} ${d.ref}`, d.uid);
+  });
+  $('#detClose').addEventListener('click', close);
+  scrim.addEventListener('click', close);
+  return { open, close, isOpen: () => !box.hidden };
+})();
+
+// ---------------------------------------------------------------- "starting soon" bar and reminders
+
+function soonState(startIso, endIso, now = Date.now()) {
+  const start = Date.parse(startIso), end = Date.parse(endIso);
+  if (now >= end) return 'over';
+  if (now >= start) return 'now';
+  if (start - now <= 10 * 60000) return 'soon';
+  return 'later';
+}
+const soon = (() => {
+  const bar = $('#soon'), bell = $('#bell');
+  const REMIND_MS = 5 * 60000;
+  let items = [], timer = null;
+  let on = store.get('cal.remind') === '1' && 'Notification' in window && Notification.permission === 'granted';
+  const sent = new Set(JSON.parse(store.get('cal.reminded') || '[]'));
+
+  function paint() {
+    bell.setAttribute('aria-pressed', String(on));
+    bell.innerHTML = icon(on ? 'bell' : 'bell-off');
+    const what = on ? 'Reminders on: a notification 5 minutes before each meeting' : 'Remind me 5 minutes before meetings';
+    bell.title = what; bell.setAttribute('aria-label', what);
+  }
+  async function toggle() {
+    if (!('Notification' in window)) { bell.title = "This browser can't show notifications."; return; }
+    if (!on && Notification.permission !== 'granted') {
+      const answer = await Notification.requestPermission();
+      if (answer !== 'granted') { bell.title = 'Notifications are blocked. Allow them in the address bar to get reminders.'; return; }
+    }
+    on = !on; store.set('cal.remind', on ? '1' : '0'); paint(); tick();
+  }
+  function setItems(list) { items = list; tick(); }
+  function tick() {
+    clearTimeout(timer);
+    timer = setTimeout(tick, 20000);
+    const now = Date.now();
+    const next = items.filter(b => ['now', 'soon'].includes(soonState(b.start, b.end, now))).sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0];
+    if (!next) { bar.hidden = true; bar.innerHTML = ''; }
+    else {
+      const mins = Math.max(0, Math.round((Date.parse(next.start) - now) / 60000));
+      const when = soonState(next.start, next.end, now) === 'now' ? 'On now' : mins <= 0 ? 'Starting now' : `In ${mins} min`;
+      bar.style.setProperty('--c', hue(next.title + next.who));
+      bar.innerHTML = `<span class="sdot" aria-hidden="true"></span><span class="swhen">${esc(when)}</span><button type="button" class="stitle" data-uid="${esc(next.uid)}">${esc(next.title)} <small>${esc(next.who)}</small></button>`
+        + (next.join ? `<a class="pri btn" href="${esc(next.join)}" target="_blank" rel="noopener noreferrer">${icon('video')}Join</a>` : '');
+      bar.hidden = false;
+    }
+    if (!on) return;
+    for (const b of items) {
+      const lead = Date.parse(b.start) - now;
+      if (lead > 0 && lead <= REMIND_MS && !sent.has(b.uid + b.start)) {
+        sent.add(b.uid + b.start);
+        store.set('cal.reminded', JSON.stringify([...sent].slice(-50)));
+        try {
+          const n = new Notification(`${b.title} in ${Math.max(1, Math.round(lead / 60000))} min`, { body: `${b.time_label} with ${b.who}${b.join ? ' · click to join' : ''}`, tag: b.uid });
+          n.onclick = () => { window.focus(); if (b.join) window.open(b.join, '_blank', 'noopener'); n.close(); };
+        } catch (e) { /* some browsers only allow notifications from a service worker */ }
+      }
+    }
+  }
+  bar.addEventListener('click', e => { const t = e.target.closest('.stitle'); if (t) details.open(t.dataset.uid); });
+  if ('Notification' in window) bell.addEventListener('click', toggle); else bell.hidden = true;
+  paint();
+  return { setItems, tick };
+})();
+
+// ---------------------------------------------------------------- theme: system, light or dark
+
+const theme = (() => {
+  const btn = $('#theme');
+  const ORDER = ['system', 'light', 'dark'];
+  const ICON = { system: 'auto', light: 'sun', dark: 'moon' };
+  const LABEL = { system: 'match system', light: 'light', dark: 'dark' };
+  let current = ORDER.includes(store.get('cal.theme')) ? store.get('cal.theme') : 'system';
+  function apply() {
+    if (current === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = current;
+    btn.innerHTML = icon(ICON[current]);
+    btn.title = `Theme: ${LABEL[current]} (click to change)`; btn.setAttribute('aria-label', `Theme: ${LABEL[current]}`);
+  }
+  function next() { current = ORDER[(ORDER.indexOf(current) + 1) % ORDER.length]; store.set('cal.theme', current); apply(); }
+  btn.addEventListener('click', next);
+  apply();
+  return { next, get: () => current };
 })();
 
 // ---------------------------------------------------------------- command palette (Ctrl+K)
@@ -677,6 +877,8 @@ const palette = (() => {
     { label: 'Set out of office…', hint: 'Time off', run: fill("I'm out of office on ") },
     { label: mode === 'fun' ? 'Switch to Focused tone' : 'Switch to Fun tone', hint: 'Tone', run: () => setMode(mode === 'fun' ? 'focused' : 'fun') },
     ...(!$('#speak').hidden && !$('#speak').disabled ? [{ label: 'Toggle reading replies aloud', hint: 'Voice', run: () => $('#speak').click() }] : []),
+    { label: `Theme: switch from ${theme.get()}`, hint: 'Look', run: () => theme.next() },
+    ...('Notification' in window ? [{ label: 'Toggle meeting reminders', hint: 'Notifications', run: () => $('#bell').click() }] : []),
     { label: 'New chat', hint: 'Start over', run: () => newChat() },
   ];
   function render() {
@@ -702,7 +904,7 @@ const palette = (() => {
   }
   function run(i) {
     const c = shown[i];
-    if (!c || (busy && !/^(Switch|Toggle|Open)/.test(c.label))) return;
+    if (!c || (busy && !/^(Switch|Toggle|Open|Theme)/.test(c.label))) return;
     close(false);
     c.run();
   }
@@ -725,14 +927,24 @@ function autosize() { input.style.height = 'auto'; if (input.value) input.style.
 function closeRail() { rail.classList.remove('open'); $('#railBtn').setAttribute('aria-expanded', 'false'); }
 function submit() { const v = input.value; if (!v.trim() || busy) return; input.value = ''; autosize(); send(v); }
 function newChat() {
+  try { localStorage.removeItem(logKey()); } catch (e) { /* private mode */ }
+  chatLog = [];
   sessionId = newId(); store.set('cal.session', sessionId);
   voice.hush(); voice.stopListening();
   cards.clear();
-  log.querySelectorAll('.msg').forEach(x => x.remove());
+  log.querySelectorAll('.msg, .restored').forEach(x => x.remove());
   $('#empty').hidden = false;
   input.focus();
 }
 
+document.addEventListener('click', e => {
+  const row = e.target.closest('.ri[data-uid], .ar[data-uid]');
+  if (row && !e.target.closest('button, a')) { details.open(row.dataset.uid); return; }
+}, true);
+document.addEventListener('keydown', e => {
+  const row = e.target.closest && e.target.closest('.ri[data-uid]');
+  if (row && e.target === row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); details.open(row.dataset.uid); }
+});
 document.addEventListener('click', e => {
   const btn = e.target.closest('[data-do]');
   if (!btn || busy) return;
@@ -747,7 +959,7 @@ input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey &&
 $('#composer').addEventListener('submit', e => { e.preventDefault(); submit(); });
 document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette.open(); return; }
-  if (e.key === 'Escape') { if (palette.isOpen()) palette.close(); else if (week.isOpen()) week.close(); }
+  if (e.key === 'Escape') { if (palette.isOpen()) palette.close(); else if (details.isOpen()) details.close(); else if (week.isOpen()) week.close(); }
 });
 $('#newChat').addEventListener('click', () => { if (!busy) newChat(); });
 $('#railBtn').addEventListener('click', () => { const o = rail.classList.toggle('open'); $('#railBtn').setAttribute('aria-expanded', String(o)); });
@@ -760,9 +972,10 @@ document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click'
 
 setMode(mode, false);
 chips($('#starters'), STARTERS);
+restoreLog();
 loadMe();
 loadUpcoming();
 
 // for tests and debugging in the console
-window.calAssistant = { md, plain, speakable, cardSummary, week, palette, mode: () => mode, replay: events => { const t = new Turn(botEl(), null); for (const [k, d] of events) t.handle(k, d); return t; } };
+window.calAssistant = { md, plain, speakable, cardSummary, week, palette, details, soon, mode: () => mode, replay: events => { const t = new Turn(botEl(), null, null); for (const [k, d] of events) t.handle(k, d); t.stopTyping(); return t; } };
 }

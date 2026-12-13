@@ -24,12 +24,12 @@ from pydantic import BaseModel, Field
 
 from app.agent import Agent, Emit
 from app.briefing import build_briefing
-from app.calcom import CalComClient, CalComError, short_title
+from app.calcom import CalComClient, CalComError, booking_notes, join_url, place_label, short_title, to_utc_iso
 from app.config import Settings, get_settings
 from app.llm import create_llm
 from app.llm.base import LLM, LLMError, Message
 from app.sessions import Session, SessionStore
-from app.timeutil import parse_date, window
+from app.timeutil import TimeFmt, parse_date, window, zone
 from app.tools import HIDDEN_STATUSES, ToolContext, UIEvent, agenda_groups, utcnow
 
 log = logging.getLogger(__name__)
@@ -240,6 +240,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 last_hour = max(last_hour, min(24, e_.hour + (1 if e_.minute else 0)) if e_.date() == s_.date() else 24)
                 who = ", ".join(a.name or a.email for a in b.attendees) or "no attendees"
                 items.append({"uid": b.uid, "title": short_title(b), "who": who, "top": top, "minutes": b.duration,
+                              "start": to_utc_iso(b.start), "end": to_utc_iso(b.end), "join": join_url(b),
                               "time_label": fmt.clock_range(b.start, b.end, short=True), "past": b.end <= now,
                               "pending": b.status in ("pending", "unconfirmed"),
                               "ref": f"{short_title(b)} with {who} on {fmt.date(b.start)} at {fmt.time(b.start)}"})
@@ -254,6 +255,34 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 "hours": [first_hour, last_hour], "hour24": fmt.hour24,
                 "now": {"date": local_now.date().isoformat(), "minutes": local_now.hour * 60 + local_now.minute},
                 "days": days}
+
+    @app.get("/api/bookings/{uid}")
+    async def booking_details(uid: str, request: Request) -> dict[str, Any]:
+        """Everything the details popover shows for one meeting."""
+        r = rt(request)
+        ctx = await r.context()
+        b = await r.cal.booking(uid[:80])
+        fmt, now = ctx.fmt, ctx.now()
+        people = []
+        for a in b.attendees:
+            item = {"name": a.name, "email": a.email}
+            if a.time_zone and a.time_zone != fmt.tz.key:
+                try:
+                    theirs = TimeFmt(zone(a.time_zone), fmt.hour24)
+                    item["their_time"] = f"{theirs.time(b.start)} {theirs.tz_abbr(b.start)} for them"
+                except ValueError:
+                    pass
+            people.append(item)
+        who = ", ".join(a.name or a.email for a in b.attendees) or "no attendees"
+        title = short_title(b)
+        live = b.status not in HIDDEN_STATUSES
+        return {"uid": b.uid, "title": title, "full_title": b.title, "status": b.status,
+                "when": fmt.label(b.start, b.end), "start": to_utc_iso(b.start), "end": to_utc_iso(b.end),
+                "minutes": b.duration, "attendees": people, "guests": list(b.guests),
+                "place": place_label(b), "join": join_url(b),
+                "notes": "" if booking_notes(b) == title else booking_notes(b)[:1000],
+                "past": b.end <= now, "can_change": live and b.end > now,
+                "ref": f"{title} with {who} on {fmt.short_date(b.start)} at {fmt.time(b.start)}"}
 
     @app.get("/api/week/free")
     async def week_free(request: Request, uid: str = Query(..., max_length=80),

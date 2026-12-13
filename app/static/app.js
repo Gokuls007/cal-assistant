@@ -20,7 +20,8 @@ const STARTERS = [
   ['Cancel the Acme demo, they asked to push to January'],
   ['Paste an email thread', SAMPLE_THREAD, true],
 ];
-const WORKING = { book: 'Booking', reschedule: 'Moving', cancel: 'Cancelling' };
+const WORKING = { book: 'Booking', reschedule: 'Moving', cancel: 'Cancelling', cancel_many: 'Cancelling', ooo: 'Saving' };
+const UNDO_FOR_MS = 60000;
 const UPCOMING_EVERY_MS = 60000;
 
 let sessionId = store.get('cal.session') || newId();
@@ -120,7 +121,42 @@ function updateCard(el, d) {
   let card = cards.get(d.action_id);
   if (!card) { card = document.createElement('div'); card.className = 'card'; cards.set(d.action_id, card); el.append(card); }
   card.dataset.state = d.state;
+  if (d.kind) card.dataset.kind = d.kind;
   card.innerHTML = cardHTML(d, false);
+  if (d.undo) {
+    const acts = document.createElement('div'); acts.className = 'acts';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'undo'; b.innerHTML = `${icon('undo')}Undo`;
+    b.title = 'Put it back where it was (you confirm on a card)';
+    b.addEventListener('click', () => { if (busy) return; acts.remove(); runAction(d.action_id, 'undo', null); });
+    acts.append(b); card.append(acts);
+    setTimeout(() => acts.remove(), UNDO_FOR_MS);
+  }
+}
+
+// An email the user can paste: editable text, Copy and Open-in-email. Nothing is sent from here.
+function addDraft(el, d) {
+  const card = document.createElement('div'); card.className = 'card draft';
+  const theirsLabel = d.zone_note ? `<span class="badge mute">${esc(d.zone_note)}</span>` : '';
+  const yours = (d.options || []).filter(o => o.yours).map(o => esc(o.yours)).join('<br>');
+  card.innerHTML = `<h3><span class="dt">${icon('mail')}${esc(d.title)}</span>${theirsLabel}</h3>`
+    + (d.to ? `<div class="row"><b>To</b><span>${esc(d.to)}</span></div>` : '')
+    + `<div class="row"><b>Subject</b><span>${esc(d.subject)}</span></div>`
+    + (yours ? `<div class="row"><b>Your time</b><span>${yours}</span></div>` : '')
+    + `<textarea class="dbody" spellcheck="true" aria-label="Email text"></textarea>`
+    + `<div class="acts"><button type="button" class="pri" data-d="copy">${icon('copy')}Copy</button><a class="btn" data-d="mail" target="_blank" rel="noopener">${icon('mail')}Open in email</a></div>`;
+  const body = card.querySelector('.dbody'), mail = card.querySelector('[data-d=mail]'), copy = card.querySelector('[data-d=copy]');
+  body.value = d.body || '';
+  const fit = () => { body.style.height = 'auto'; body.style.height = Math.min(body.scrollHeight + 2, 340) + 'px'; };
+  const href = () => { mail.href = `mailto:${encodeURIComponent(d.to || '')}?subject=${encodeURIComponent(d.subject || '')}&body=${encodeURIComponent(body.value)}`; };
+  body.addEventListener('input', () => { fit(); href(); });
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(body.value); }
+    catch (e) { body.select(); document.execCommand('copy'); }
+    copy.innerHTML = `${icon('check')}Copied`; copy.classList.add('done');
+    setTimeout(() => { copy.innerHTML = `${icon('copy')}Copy`; copy.classList.remove('done'); }, 1800);
+  });
+  href();
+  el.append(card); requestAnimationFrame(fit); scrollDown();
 }
 function agendaHTML(groups) {
   let html = '';
@@ -183,8 +219,9 @@ class Turn {
         this.el.append(ag); scrollDown(); return;
       }
       case 'confirm': this.textEl = null; this.summary = cardSummary(d); return addCard(this.el, d);
+      case 'draft': this.textEl = null; this.summary = "I've drafted an email with a few times. Copy it when you're ready."; return addDraft(this.el, d);
       case 'action_update': return updateCard(this.el, d);
-      case 'refresh_upcoming': return loadUpcoming();
+      case 'refresh_upcoming': week.refresh(); return loadUpcoming();
       case 'error': this.textEl = null; this.failed = d.message || 'Something went wrong.'; return errorBox(this.el, this.failed, this.retry);
       case 'done': this.done = true; return;
     }
@@ -254,6 +291,18 @@ async function runAction(actionId, act, card) {
   setBusy(false);
 }
 
+// The user dragged a meeting in the week view: the server puts up a move card, no model call.
+async function moveTo(uid, date, time, said) {
+  if (busy) return;
+  voice.hush();
+  setBusy(true);
+  addUser(said);
+  const turn = new Turn(botEl(), () => moveTo(uid, date, time, said));
+  await stream('/api/move', { session_id: sessionId, uid, date, time }, turn);
+  voice.speakTurn(turn);
+  setBusy(false);
+}
+
 // ---------------------------------------------------------------- tone and voice
 
 function setMode(m, remember = true) {
@@ -273,7 +322,7 @@ function spokenWhen(value) {
 function cardSummary(d) {
   const row = label => ((d.rows || []).find(r => r[0] === label) || [])[1];
   const when = spokenWhen(row(d.kind === 'reschedule' ? 'To' : 'When'));
-  const what = { book: 'confirmation', reschedule: 'move', cancel: 'cancellation' }[d.kind] || 'confirmation';
+  const what = { book: 'confirmation', reschedule: 'move', cancel: 'cancellation', cancel_many: 'cancellation', ooo: 'out-of-office' }[d.kind] || 'confirmation';
   return `I've put a ${what} card up${when ? ` for ${when}` : ''}.`;
 }
 function speakable(text) {
@@ -428,6 +477,248 @@ async function loadUpcoming() {
   }
 }
 
+// ---------------------------------------------------------------- week view with drag to move
+
+const week = (() => {
+  const sheet = $('#week'), scrim = $('#weekScrim'), grid = $('#weekGrid');
+  const PX = 0.9; // pixels per minute: 54px an hour
+  let data = null, opener = null, drag = null;
+  const freeCache = new Map();
+
+  const clock = m => {
+    const h = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0');
+    if (data && data.hour24) return `${String(h).padStart(2, '0')}:${mm}`;
+    return `${h % 12 || 12}:${mm} ${h < 12 ? 'AM' : 'PM'}`;
+  };
+  const hourLabel = h => data.hour24 ? `${String(h).padStart(2, '0')}:00` : `${h % 12 || 12} ${h < 12 || h === 24 ? 'AM' : 'PM'}`;
+  const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+
+  async function open() {
+    if (!sheet.hidden) return;
+    opener = document.activeElement;
+    sheet.hidden = false; scrim.hidden = false;
+    document.body.classList.add('modal');
+    $('#weekClose').focus();
+    await load(data ? data.start : null);
+  }
+  function close() {
+    if (sheet.hidden) return;
+    endDrag();
+    sheet.hidden = true; scrim.hidden = true;
+    document.body.classList.remove('modal');
+    if (opener && opener.focus) opener.focus();
+  }
+  async function load(start) {
+    try {
+      const res = await fetch('/api/week' + (start ? `?start=${encodeURIComponent(start)}` : ''));
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || `Server answered ${res.status}`);
+      data = d; freeCache.clear(); render();
+    } catch (e) {
+      grid.innerHTML = '';
+      const p = document.createElement('p'); p.className = 'none'; p.textContent = `Couldn't load the week. ${e.message || ''}`;
+      grid.append(p);
+    }
+  }
+  function render() {
+    const [h0, h1] = data.hours, height = (h1 - h0) * 60 * PX;
+    $('#weekLabel').textContent = `${data.label} · ${data.tz}`;
+    let html = `<div class="wcols" style="--h:${height}px;--hr:${60 * PX}px"><div class="whours"><div class="wdh"></div><div class="wbody">`;
+    for (let h = h0 + 1; h < h1; h++) html += `<span style="top:${(h - h0) * 60 * PX}px">${hourLabel(h)}</span>`;
+    html += '</div></div>';
+    for (const d of data.days) {
+      const cls = ['wday', d.today && 'today', d.weekend && 'weekend', d.past && 'past'].filter(Boolean).join(' ');
+      html += `<div class="${cls}" data-date="${esc(d.date)}"><div class="wdh"><span>${esc(d.dow)}</span><b>${esc(d.dom)}</b>${d.ooo ? `<em title="Out of office">Out · ${esc(d.ooo)}</em>` : ''}</div><div class="wbody">`;
+      if (d.ooo) html += '<div class="wooo" aria-hidden="true"></div>';
+      if (d.date === data.now.date) {
+        const t = (data.now.minutes - h0 * 60) * PX;
+        if (t >= 0 && t <= height) html += `<div class="wnow" style="top:${t}px" aria-hidden="true"></div>`;
+      }
+      for (const b of d.items) {
+        const top = Math.max(0, (b.top - h0 * 60) * PX), h = Math.max(16, b.minutes * PX - 2);
+        const cls2 = ['wev', b.past && 'past', b.pending && 'pending', h < 36 && 'tiny'].filter(Boolean).join(' ');
+        const hint = b.past ? '' : '. Drag to move, or press Enter to move it by chat';
+        html += `<div class="${cls2}" tabindex="0" role="button" data-uid="${esc(b.uid)}" data-ref="${esc(b.ref)}" data-title="${esc(b.title)}" data-min="${b.minutes}" style="top:${top}px;height:${h}px;--c:${hue(b.title + b.who)}" aria-label="${esc(b.title)} with ${esc(b.who)}, ${esc(d.dow)} ${esc(b.time_label)}${hint}"><b>${esc(b.title)}</b><span>${esc(b.time_label)} · ${esc(b.who)}</span></div>`;
+      }
+      html += '</div></div>';
+    }
+    grid.innerHTML = html + '</div>';
+    const now = grid.querySelector('.wnow') || grid.querySelector('.wev');
+    const body = grid.querySelector('.wcols');
+    if (now && body) grid.scrollTop = Math.max(0, now.offsetTop - 120);
+  }
+
+  async function freeFor(uid) {
+    if (freeCache.has(uid)) return freeCache.get(uid);
+    const res = await fetch(`/api/week/free?uid=${encodeURIComponent(uid)}&start=${encodeURIComponent(data.start)}`);
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || `Server answered ${res.status}`);
+    const byDay = new Map();
+    for (const s of d.slots) { if (!byDay.has(s.date)) byDay.set(s.date, []); byDay.get(s.date).push(toMin(s.time)); }
+    const out = { minutes: d.minutes, byDay };
+    freeCache.set(uid, out);
+    return out;
+  }
+  function paintFree(free) {
+    const h0 = data.hours[0] * 60;
+    for (const col of grid.querySelectorAll('.wday')) {
+      const starts = free.byDay.get(col.dataset.date) || [];
+      const ranges = [];
+      for (const m of starts) { // merge overlapping slot spans into shaded blocks
+        const last = ranges[ranges.length - 1];
+        if (last && m <= last[1]) last[1] = Math.max(last[1], m + free.minutes); else ranges.push([m, m + free.minutes]);
+      }
+      const body = col.querySelector('.wbody');
+      for (const [a, b] of ranges) {
+        const f = document.createElement('div'); f.className = 'wfree';
+        f.style.top = `${(a - h0) * PX}px`; f.style.height = `${(b - a) * PX}px`;
+        body.prepend(f);
+      }
+    }
+    grid.classList.add('dragging');
+  }
+  function endDrag() {
+    if (!drag) return;
+    if (drag.ghost) drag.ghost.remove();
+    drag.ev.classList.remove('lifted');
+    grid.querySelectorAll('.wfree').forEach(x => x.remove());
+    grid.classList.remove('dragging', 'loading');
+    drag = null;
+  }
+  function locate(e) {
+    const col = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest('.wday')).find(Boolean);
+    if (!col || !drag.free) return null;
+    const body = col.querySelector('.wbody');
+    const y = e.clientY - body.getBoundingClientRect().top - drag.grabY;
+    const want = data.hours[0] * 60 + y / PX;
+    const starts = drag.free.byDay.get(col.dataset.date) || [];
+    let best = null;
+    for (const m of starts) if (best === null || Math.abs(m - want) < Math.abs(best - want)) best = m;
+    if (best === null || Math.abs(best - want) > 60) return { col, body, minute: Math.round(want / 15) * 15, ok: false };
+    return { col, body, minute: best, ok: true };
+  }
+
+  grid.addEventListener('pointerdown', e => {
+    const ev = e.target.closest('.wev');
+    if (!ev || ev.classList.contains('past') || e.button !== 0 || busy) return;
+    e.preventDefault();
+    try { ev.setPointerCapture(e.pointerId); } catch (err) { /* synthetic or already released pointer */ }
+    drag = { ev, uid: ev.dataset.uid, x: e.clientX, y: e.clientY, grabY: e.clientY - ev.getBoundingClientRect().top,
+             moved: false, free: null, ghost: null, spot: null };
+    const mine = drag;
+    freeFor(ev.dataset.uid).then(f => { if (drag === mine) { mine.free = f; if (mine.moved) paintFree(f); } })
+      .catch(err => { if (drag === mine) { endDrag(); $('#weekFoot').textContent = `Couldn't check free times. ${err.message || ''}`; } });
+  });
+  grid.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (!drag.moved) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+      drag.moved = true;
+      drag.ev.classList.add('lifted');
+      drag.ghost = drag.ev.cloneNode(true);
+      drag.ghost.classList.remove('lifted'); drag.ghost.classList.add('ghost');
+      drag.ghost.removeAttribute('tabindex'); drag.ghost.setAttribute('aria-hidden', 'true');
+      if (drag.free) paintFree(drag.free); else grid.classList.add('loading');
+    }
+    const spot = locate(e);
+    drag.spot = spot;
+    if (!spot) { drag.ghost.remove(); return; }
+    if (drag.ghost.parentElement !== spot.body) spot.body.append(drag.ghost);
+    drag.ghost.style.top = `${(spot.minute - data.hours[0] * 60) * PX}px`;
+    drag.ghost.classList.toggle('bad', !spot.ok);
+    drag.ghost.querySelector('span').textContent = spot.ok ? `${clock(spot.minute)} · free` : 'Not free here';
+  });
+  grid.addEventListener('pointerup', e => {
+    if (!drag) return;
+    const { ev, uid, moved, spot } = drag;
+    endDrag();
+    if (!moved) return pick(ev);
+    if (!spot || !spot.ok) return;
+    const day = data.days.find(d => d.date === spot.col.dataset.date);
+    const time = `${String(Math.floor(spot.minute / 60)).padStart(2, '0')}:${String(spot.minute % 60).padStart(2, '0')}`;
+    close();
+    moveTo(uid, spot.col.dataset.date, time, `Move ${ev.dataset.title} to ${day.dow} ${day.dom} at ${clock(spot.minute)} (dragged in the week view)`);
+  });
+  grid.addEventListener('pointercancel', endDrag);
+  grid.addEventListener('keydown', e => {
+    const ev = e.target.closest('.wev');
+    if (ev && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(ev); }
+  });
+  function pick(ev) { // a click (no drag): move it by chat, like the side panel's Move button
+    if (ev.classList.contains('past') || busy) return;
+    close();
+    send(`Move ${ev.dataset.ref}`, ev.dataset.uid);
+  }
+
+  $('#weekBtn').addEventListener('click', open);
+  $('#weekClose').addEventListener('click', close);
+  scrim.addEventListener('click', close);
+  $('#weekPrev').addEventListener('click', () => data && load(data.prev));
+  $('#weekNext').addEventListener('click', () => data && load(data.next));
+  $('#weekToday').addEventListener('click', () => load(null));
+  return { open, close, isOpen: () => !sheet.hidden, refresh: () => { if (!sheet.hidden && data) load(data.start); }, cancelDrag: endDrag };
+})();
+
+// ---------------------------------------------------------------- command palette (Ctrl+K)
+
+const palette = (() => {
+  const box = $('#palette'), scrim = $('#palScrim'), inp = $('#palInput'), list = $('#palList');
+  let shown = [], sel = 0, opener = null;
+  const fill = text => () => { input.value = text; autosize(); input.focus(); input.setSelectionRange(text.length, text.length); };
+  const commands = () => [
+    { label: "What's on today", hint: 'Agenda', run: () => send("What's on my calendar today?") },
+    { label: "What's on tomorrow", hint: 'Agenda', run: () => send("What's on my calendar tomorrow?") },
+    { label: 'My week at a glance', hint: 'Agenda', run: () => send('What does my week look like?') },
+    { label: 'Open week view', hint: 'Drag to move', run: () => week.open() },
+    { label: 'Find 30 free minutes tomorrow', hint: 'Availability', run: () => send('Find me 30 free minutes tomorrow') },
+    { label: 'Book a meeting…', hint: 'Book', run: fill('Book a 30-min intro with ') },
+    { label: 'Email someone a few times…', hint: 'Draft', run: fill('Draft an email offering 3 times this week to ') },
+    { label: 'Clear part of my day…', hint: 'Cancel several', run: fill('Clear my ') },
+    { label: 'Set out of office…', hint: 'Time off', run: fill("I'm out of office on ") },
+    { label: mode === 'fun' ? 'Switch to Focused tone' : 'Switch to Fun tone', hint: 'Tone', run: () => setMode(mode === 'fun' ? 'focused' : 'fun') },
+    ...(!$('#speak').hidden && !$('#speak').disabled ? [{ label: 'Toggle reading replies aloud', hint: 'Voice', run: () => $('#speak').click() }] : []),
+    { label: 'New chat', hint: 'Start over', run: () => newChat() },
+  ];
+  function render() {
+    const q = inp.value.trim().toLowerCase();
+    const words = q.split(/\s+/).filter(Boolean);
+    shown = commands().filter(c => words.every(w => (c.label + ' ' + c.hint).toLowerCase().includes(w)));
+    if (q) shown.push({ label: `Ask: “${inp.value.trim()}”`, hint: 'Send', run: () => send(inp.value.trim()), ask: true });
+    sel = Math.min(sel, shown.length - 1);
+    list.innerHTML = shown.map((c, i) => `<li role="option" id="pal${i}" data-i="${i}" aria-selected="${i === sel}"${c.ask ? ' class="ask"' : ''}><span>${esc(c.label)}</span><small>${esc(c.hint)}</small></li>`).join('');
+    inp.setAttribute('aria-activedescendant', shown.length ? `pal${sel}` : '');
+  }
+  function open() {
+    if (!box.hidden) return close();
+    opener = document.activeElement;
+    week.close();
+    box.hidden = false; scrim.hidden = false;
+    inp.value = ''; sel = 0; render(); inp.focus();
+  }
+  function close(refocus = true) {
+    if (box.hidden) return;
+    box.hidden = true; scrim.hidden = true;
+    if (refocus && opener && opener.focus) opener.focus();
+  }
+  function run(i) {
+    const c = shown[i];
+    if (!c || (busy && !/^(Switch|Toggle|Open)/.test(c.label))) return;
+    close(false);
+    c.run();
+  }
+  inp.addEventListener('input', () => { sel = 0; render(); });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % Math.max(shown.length, 1); render(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = (sel - 1 + shown.length) % Math.max(shown.length, 1); render(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(sel); }
+  });
+  list.addEventListener('click', e => { const li = e.target.closest('li'); if (li) run(Number(li.dataset.i)); });
+  list.addEventListener('mousemove', e => { const li = e.target.closest('li'); if (li && Number(li.dataset.i) !== sel) { sel = Number(li.dataset.i); render(); } });
+  scrim.addEventListener('click', () => close());
+  $('#cmdBtn').addEventListener('click', open);
+  return { open, close, isOpen: () => !box.hidden };
+})();
+
 // ---------------------------------------------------------------- wiring
 
 function autosize() { input.style.height = 'auto'; if (input.value) input.style.height = Math.min(input.scrollHeight, 168) + 'px'; }
@@ -454,7 +745,10 @@ document.addEventListener('click', e => {
 input.addEventListener('input', autosize);
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
 $('#composer').addEventListener('submit', e => { e.preventDefault(); submit(); });
-document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } });
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette.open(); return; }
+  if (e.key === 'Escape') { if (palette.isOpen()) palette.close(); else if (week.isOpen()) week.close(); }
+});
 $('#newChat').addEventListener('click', () => { if (!busy) newChat(); });
 $('#railBtn').addEventListener('click', () => { const o = rail.classList.toggle('open'); $('#railBtn').setAttribute('aria-expanded', String(o)); });
 $('#railClose').addEventListener('click', closeRail);
@@ -470,5 +764,5 @@ loadMe();
 loadUpcoming();
 
 // for tests and debugging in the console
-window.calAssistant = { md, plain, speakable, cardSummary, mode: () => mode, replay: events => { const t = new Turn(botEl(), null); for (const [k, d] of events) t.handle(k, d); return t; } };
+window.calAssistant = { md, plain, speakable, cardSummary, week, palette, mode: () => mode, replay: events => { const t = new Turn(botEl(), null); for (const [k, d] of events) t.handle(k, d); return t; } };
 }

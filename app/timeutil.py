@@ -90,7 +90,7 @@ def date_table(now: datetime, tz: ZoneInfo, days: int = 14) -> str:
     lines = [f"Now: {_WEEKDAYS[local.weekday()]} {local:%Y-%m-%d %H:%M} ({tz.key}, {local.tzname()})"]
     for i in range(days):
         d = local.date() + timedelta(days=i)
-        tag = "  today" if i == 0 else "  tomorrow" if i == 1 else ""
+        tag = "  today" if i == 0 else "  tomorrow" if i == 1 else "  (a week out: only for 'next <day>' or a date)" if i >= 7 else ""
         lines.append(f"{_WEEKDAYS[d.weekday()]} {d.isoformat()}{tag}")
     return "\n".join(lines)
 

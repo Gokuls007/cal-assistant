@@ -10,12 +10,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
 from app.actions import day_slots, execute, nearest_slots, slot_option
-from app.calcom import Booking, CalComClient, CalComError, EventType, Profile, short_title, to_utc_iso
+from app.calcom import OOO_REASONS, Booking, CalComClient, CalComError, EventType, Profile, Slot, short_title, to_utc_iso
 from app.sessions import Session
 from app.timeutil import TimeFmt, local_datetime, parse_date, window, zone
 
@@ -23,6 +23,10 @@ EMAIL_RE = re.compile(r"^[^@\s,;<>()]+@[^@\s,;<>()]+\.[A-Za-z]{2,}$")
 MAX_SLOTS = 12
 MAX_BOOKINGS = 25
 MAX_LIST_DAYS = 31
+MAX_DRAFT_DAYS = 14
+MAX_CANCEL_MANY = 15
+MAX_OOO_DAYS = 60
+BOOKING_SITE = "https://cal.com"  # public booking pages live at {site}/{username}/{event-type-slug}
 HIDDEN_STATUSES = {"cancelled", "rejected"}
 SHOWN_NOTE = "The user sees this as a card. Don't list it again; reply in one short line."
 CARD_NOTE = ("A confirm card is on screen. Say one short line pointing at it. Nothing is booked, moved "
@@ -186,6 +190,32 @@ class ProposeRescheduleArgs(BaseModel):
 class ProposeCancelArgs(BaseModel):
     booking_uid: str = Field(description="uid from list_bookings.")
     reason: str | None = Field(None, description="Reason, if the user gave one. It goes to the attendees.")
+
+
+class DraftTimesArgs(BaseModel):
+    attendee_name: str = Field(description="Who the email is to, as the user gave it.")
+    attendee_email: str | None = Field(None, description="Their email, if known. Fills the To line.")
+    attendee_time_zone: str | None = Field(None, description="IANA timezone of the attendee; times in the email use it.")
+    event_type_id: int = Field(description="Event type id (sets the meeting length and the booking link).")
+    start_date: str = Field(description="First local date to offer, YYYY-MM-DD.")
+    end_date: str | None = Field(None, description="Last local date, inclusive. Default: start_date + 4 days.")
+    from_time: str | None = Field(None, description="Earliest local time each day, HH:MM 24-hour.")
+    to_time: str | None = Field(None, description="Latest local end each day, HH:MM 24-hour.")
+    count: int = Field(3, ge=1, le=6, description="How many times to offer.")
+    duration_minutes: int | None = Field(None, description="Only for event types with several allowed lengths.")
+    purpose: str | None = Field(None, description="Short purpose, e.g. 'to talk about the founding engineer role'.")
+
+
+class ProposeCancelManyArgs(BaseModel):
+    booking_uids: list[str] = Field(description=f"uids from list_bookings, 2 to {MAX_CANCEL_MANY}.")
+    reason: str | None = Field(None, description="Reason, if the user gave one. It goes to the attendees.")
+
+
+class ProposeOutOfOfficeArgs(BaseModel):
+    start_date: str = Field(description="First local day off, YYYY-MM-DD.")
+    end_date: str | None = Field(None, description="Last local day off, inclusive. Default: start_date.")
+    reason: Literal["unspecified", "vacation", "travel", "sick", "public_holiday"] = "unspecified"
+    notes: str | None = Field(None, description="Optional short note shown on the booking page.")
 
 
 class ConfirmArgs(BaseModel):
@@ -442,7 +472,8 @@ async def propose_reschedule(ctx: ToolContext, a: ProposeRescheduleArgs) -> Tool
         rows.append(["Reason", reason])
     return _propose(ctx, "reschedule", f"Move {booking.title} to {ctx.fmt.label(start, end)}",
                     payload=payload, rows=rows, subject=short_title(booking), who=_who(booking),
-                    event_type_id=booking.event_type_id, start=start, duration=duration, booking_uid=booking.uid)
+                    event_type_id=booking.event_type_id, start=start, duration=duration, booking_uid=booking.uid,
+                    previous_start=booking.start)
 
 
 async def propose_cancel(ctx: ToolContext, a: ProposeCancelArgs) -> ToolOutput:
@@ -457,6 +488,140 @@ async def propose_cancel(ctx: ToolContext, a: ProposeCancelArgs) -> ToolOutput:
         rows.append(["Reason", reason])
     return _propose(ctx, "cancel", f"Cancel {booking.title} on {ctx.fmt.label(booking.start, booking.end)}",
                     payload=payload, rows=rows, subject=short_title(booking), who=_who(booking), booking_uid=booking.uid)
+
+
+def _cap(word: str) -> str:
+    """Capitalize a name only if it came all lowercase ('gokul' -> 'Gokul', 'deVries' stays)."""
+    return word[:1].upper() + word[1:] if word.islower() else word
+
+
+def spread(slots: list[Slot], tz: Any, n: int) -> list[Slot]:
+    """Pick `n` slots spread across days and times of day: each day in turn gives its
+    morning-most, then middle, then latest option, so the offer isn't three adjacent times."""
+    by_day: dict[date, list[Slot]] = {}
+    for s in sorted(slots, key=lambda x: x.start):
+        by_day.setdefault(s.start.astimezone(tz).date(), []).append(s)
+    queues = []
+    for day_slots_ in by_day.values():
+        order = [0, len(day_slots_) // 2, len(day_slots_) - 1] + list(range(len(day_slots_)))
+        seen: list[Slot] = []
+        for i in order:
+            if day_slots_[i] not in seen:
+                seen.append(day_slots_[i])
+        queues.append(seen)
+    picked: list[Slot] = []
+    while len(picked) < n and any(queues):
+        for q in queues:
+            if q and len(picked) < n:
+                picked.append(q.pop(0))
+    return sorted(picked, key=lambda x: x.start)
+
+
+async def draft_times_email(ctx: ToolContext, a: DraftTimesArgs) -> ToolOutput:
+    et = await _event_type(ctx, a.event_type_id)
+    minutes, duration = _duration(et, a.duration_minutes)
+    name = a.attendee_name.strip() or "there"
+    email = _check_email(a.attendee_email, "attendee") if a.attendee_email and a.attendee_email.strip() else ""
+    theirs = TimeFmt(zone(a.attendee_time_zone), ctx.fmt.hour24) if a.attendee_time_zone else ctx.fmt
+    first = parse_date(a.start_date)
+    last = parse_date(a.end_date) if a.end_date else first + timedelta(days=4)
+    if last < first:
+        raise ToolError("end_date is before start_date.")
+    if (last - first).days >= MAX_DRAFT_DAYS:
+        raise ToolError(f"Offer times within {MAX_DRAFT_DAYS} days.")
+    now = ctx.now()
+    start, end = window(first, None, None, ctx.fmt.tz)[0], window(last, None, None, ctx.fmt.tz)[1]
+    if end <= now:
+        raise ToolError("Those dates are in the past.")
+    slots = await ctx.cal.slots(et.id, max(start, now), end, ctx.fmt.tz.key, duration=duration)
+    free = []
+    for sl in slots:
+        if sl.start <= now:
+            continue
+        lo, hi = window(ctx.fmt.local(sl.start).date(), a.from_time, a.to_time, ctx.fmt.tz)
+        if lo <= sl.start and sl.start + timedelta(minutes=minutes) <= hi:
+            free.append(sl)
+    if not free:
+        raise ToolError("No free times in that range. Offer to try other days.")
+    picked = spread(free, ctx.fmt.tz, a.count)
+    link = f"{BOOKING_SITE}/{ctx.profile.username}/{et.slug}" if et.slug and not et.hidden else ""
+    same_zone = theirs.tz.key == ctx.fmt.tz.key
+    options = [{"theirs": f"{theirs.date(sl.start)} at {theirs.time(sl.start)} {theirs.tz_abbr(sl.start)}",
+                "yours": "" if same_zone else f"{ctx.fmt.date(sl.start)} · {ctx.fmt.time(sl.start)} {ctx.fmt.tz_abbr(sl.start)}",
+                "date": ctx.fmt.local(sl.start).date().isoformat(), "time": f"{ctx.fmt.local(sl.start):%H:%M}"}
+               for sl in picked]
+    purpose = f" {a.purpose.strip().rstrip('.')}" if a.purpose and a.purpose.strip() else ""
+    first_name = _cap(name.split()[0])
+    me = _cap((ctx.profile.name or ctx.profile.username).split()[0])
+    noun = "call" if re.search(r"\d|\bmin", et.title, re.I) else et.title.lower()  # "30 min meeting" -> "call"
+    lines = [f"Hi {first_name},", "",
+             f"Happy to find a time. Would any of these work for a {minutes}-minute {noun}{purpose}?", ""]
+    lines += [f"  • {o['theirs']}" for o in options]
+    lines += [""]
+    if link:
+        lines += [f"If none of those fit, grab any open time here: {link}", ""]
+    lines += ["Best,", me]
+    body = "\n".join(lines)
+    subject = "A few times to meet" if noun == "call" else f"{et.title}: a few times that work"
+    event = UIEvent("draft", {"title": f"Email to {name}", "to": email, "subject": subject, "body": body,
+                              "options": options, "link": link,
+                              "zone_note": "" if same_zone else f"Times in {theirs.tz.key.split('/')[-1].replace('_', ' ')} time"})
+    return ToolOutput({"draft_shown": True, "times_offered": [{"date": o["date"], "time": o["time"]} for o in options],
+                       "booking_link": link or None,
+                       "note": "The email draft is on screen with Copy and Open-in-email buttons. Nothing was booked. "
+                               "Don't repeat the draft; reply in one short line. If the attendee picks a time later, "
+                               "book it with propose_booking."}, [event])
+
+
+async def propose_cancel_many(ctx: ToolContext, a: ProposeCancelManyArgs) -> ToolOutput:
+    uids = list(dict.fromkeys(u.strip() for u in a.booking_uids if u.strip()))
+    if len(uids) < 2:
+        raise ToolError("Use propose_cancel for a single meeting.")
+    if len(uids) > MAX_CANCEL_MANY:
+        raise ToolError(f"At most {MAX_CANCEL_MANY} meetings per card.")
+    bookings = sorted([await _live_booking(ctx, u) for u in uids], key=lambda b: b.start)
+    rows: list[list[Any]] = [["Meeting", f"{ctx.fmt.date(b.start)} {ctx.fmt.clock_range(b.start, b.end, short=True)} · "
+                                         f"{short_title(b)} · {_who(b)}"] for b in bookings]
+    reason = (a.reason or "").strip()
+    payload: dict[str, Any] = {"uids": [b.uid for b in bookings]}
+    if reason:
+        payload["cancellationReason"] = reason
+        rows.append(["Reason", reason])
+    rows.append(["Heads-up", "Every attendee gets a cancellation email"])
+    subject = f"{len(bookings)} meetings"
+    return _propose(ctx, "cancel_many", f"Cancel {subject}: " + "; ".join(r[1] for r in rows[:len(bookings)]),
+                    payload=payload, rows=rows, subject=subject, who="", booking_uids=tuple(b.uid for b in bookings))
+
+
+async def propose_out_of_office(ctx: ToolContext, a: ProposeOutOfOfficeArgs) -> ToolOutput:
+    first = parse_date(a.start_date)
+    last = parse_date(a.end_date) if a.end_date else first
+    if last < first:
+        raise ToolError("end_date is before start_date.")
+    if first < ctx.today():
+        raise ToolError("Out of office has to start today or later.")
+    if (last - first).days >= MAX_OOO_DAYS:
+        raise ToolError(f"Keep it to {MAX_OOO_DAYS} days or fewer.")
+    start, end = window(first, None, None, ctx.fmt.tz)[0], window(last, None, None, ctx.fmt.tz)[1]
+    end = end - timedelta(seconds=1)  # 23:59:59 local on the last day
+    when = f"{ctx.fmt.date(first)}, all day" if first == last else f"{ctx.fmt.date(first)} – {ctx.fmt.date(last)}"
+    found = await ctx.cal.bookings(after_start=max(start, ctx.now()), before_end=end + timedelta(seconds=1))
+    live = sorted((b for b in found if b.status not in HIDDEN_STATUSES and b.end > ctx.now()), key=lambda b: b.start)
+    notes = (a.notes or "").strip()[:200]
+    rows: list[list[Any]] = [["When", when], ["Reason", a.reason.replace("_", " ").capitalize()]]
+    if notes:
+        rows.append(["Note", notes])
+    rows.append(["Effect", "Nobody can book you then"])
+    if live:
+        rows.append(["Already booked", f"{len(live)} meeting{'s' if len(live) != 1 else ''} stay on your calendar"])
+    payload = {"start": start, "end": end, "reason": a.reason if a.reason in OOO_REASONS else "unspecified", "notes": notes or None}
+    out = _propose(ctx, "ooo", f"Out of office {when}", payload=payload, rows=rows, subject=when, who="")
+    if live:
+        out.content["meetings_in_range"] = [{"uid": b.uid, "title": short_title(b), "who": _who(b),
+                                             "label": ctx.fmt.label(b.start, b.end)} for b in live[:MAX_CANCEL_MANY]]
+        out.content["note"] += (" Out of office doesn't cancel these meetings: mention them in your line and offer to "
+                                "cancel them with propose_cancel_many.")
+    return out
 
 
 async def confirm_action(ctx: ToolContext, a: ConfirmArgs) -> ToolOutput:
@@ -509,7 +674,8 @@ def _book_status(ctx: ToolContext, a: ProposeBookingArgs) -> str:
 
 def _confirm_status(ctx: ToolContext, a: ConfirmArgs) -> str:
     action = ctx.session.actions.get(a.action_id)
-    return {"book": "Booking", "reschedule": "Moving the meeting", "cancel": "Cancelling"}.get(
+    return {"book": "Booking", "reschedule": "Moving the meeting", "cancel": "Cancelling",
+            "cancel_many": "Cancelling meetings", "ooo": "Setting out of office"}.get(
         action.kind if action else "", "Confirming")
 
 
@@ -534,6 +700,18 @@ TOOLS: dict[str, Tool] = {t.name: t for t in [
     Tool("propose_cancel",
          "Propose cancelling a booking. Shows a confirm card; it does NOT cancel anything yet.",
          ProposeCancelArgs, propose_cancel, lambda ctx, a: "Looking up the meeting"),
+    Tool("draft_times_email",
+         "Draft a ready-to-paste email offering the attendee a few free times (in their timezone) plus the user's "
+         "booking link. Use it for 'send Priya some times', 'draft a reply', 'offer times by email'. Books nothing.",
+         DraftTimesArgs, draft_times_email, lambda ctx, a: f"Drafting times for {a.attendee_name}"),
+    Tool("propose_cancel_many",
+         "Propose cancelling several bookings in one card ('clear my Friday afternoon'). Find them with list_bookings "
+         "first. Shows a confirm card; it does NOT cancel anything yet.",
+         ProposeCancelManyArgs, propose_cancel_many, lambda ctx, a: f"Gathering {len(a.booking_uids)} meetings"),
+    Tool("propose_out_of_office",
+         "Propose marking the user out of office for whole days ('I'm off next Monday', 'vacation Dec 24 to Jan 2'), "
+         "so nobody can book them. Existing meetings stay. Shows a confirm card; it does NOT change anything yet.",
+         ProposeOutOfOfficeArgs, propose_out_of_office, lambda ctx, a: "Checking those days"),
     Tool("confirm_action",
          "Run a proposed action, ONLY after the user explicitly said yes in a message after the card appeared. "
          "Never call it in the same turn as the proposal.",

@@ -136,6 +136,20 @@ class Booking:
     booking_fields_responses: dict[str, Any] = field(default_factory=dict)
 
 
+OOO_REASONS = ("unspecified", "vacation", "travel", "sick", "public_holiday")
+
+
+@dataclass(frozen=True)
+class OutOfOffice:
+    """An out-of-office entry: nobody can book the user between `start` and `end`."""
+
+    id: int
+    start: datetime
+    end: datetime
+    reason: str = "unspecified"
+    notes: str = ""
+
+
 # ---------------------------------------------------------------- parsing helpers
 
 
@@ -158,6 +172,12 @@ def _person(raw: dict[str, Any]) -> Attendee:
         email=str(raw.get("email") or ""),
         time_zone=str(raw.get("timeZone") or ""),
     )
+
+
+def parse_ooo(raw: dict[str, Any]) -> OutOfOffice:
+    return OutOfOffice(id=int(raw["id"]), start=_dt(str(raw["start"]).replace("Z", "+00:00")),
+                       end=_dt(str(raw["end"]).replace("Z", "+00:00")),
+                       reason=str(raw.get("reason") or "unspecified"), notes=str(raw.get("notes") or ""))
 
 
 def parse_profile(raw: dict[str, Any]) -> Profile:
@@ -434,3 +454,22 @@ class CalComClient:
         payload = {"cancellationReason": reason} if reason else {}
         body = await self._request("POST", f"/bookings/{uid}/cancel", version=V_BOOKINGS, json=payload)
         return _one_booking(body.get("data"))
+
+    # Out of office. These endpoints take no cal-api-version header (checked live).
+
+    async def out_of_office(self) -> list[OutOfOffice]:
+        """The user's out-of-office entries."""
+        body = await self._request("GET", "/me/ooo", version=None, params={"take": 250, "sortStart": "asc"})
+        return [parse_ooo(x) for x in body.get("data") or [] if isinstance(x, dict)]
+
+    async def create_out_of_office(self, start_utc: datetime, end_utc: datetime, reason: str,
+                                   notes: str | None = None) -> OutOfOffice:
+        """Block the user's calendar from `start_utc` to `end_utc`."""
+        payload: dict[str, Any] = {"start": to_utc_iso(start_utc), "end": to_utc_iso(end_utc), "reason": reason}
+        if notes:
+            payload["notes"] = notes
+        body = await self._request("POST", "/me/ooo", version=None, json=payload)
+        return parse_ooo(body["data"])
+
+    async def delete_out_of_office(self, ooo_id: int) -> None:
+        await self._request("DELETE", f"/me/ooo/{int(ooo_id)}", version=None)

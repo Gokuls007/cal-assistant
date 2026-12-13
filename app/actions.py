@@ -16,7 +16,7 @@ from typing import Any, Literal
 from app.calcom import Booking, CalComClient, CalComError, Slot, short_title
 from app.timeutil import TimeFmt, window
 
-Kind = Literal["book", "reschedule", "cancel"]
+Kind = Literal["book", "reschedule", "cancel", "cancel_many", "ooo"]
 State = Literal["pending", "executing", "done", "failed", "dismissed", "replaced", "expired"]
 Via = Literal["button", "model"]
 
@@ -28,7 +28,10 @@ _CARD = {
     "book": ("Book this meeting?", "Book it", "Change something", False),
     "reschedule": ("Move this meeting?", "Move it", "Keep current time", False),
     "cancel": ("Cancel this meeting?", "Cancel meeting", "Keep it", True),
+    "cancel_many": ("Cancel these meetings?", "Cancel all", "Keep them", True),
+    "ooo": ("Mark yourself out of office?", "Set out of office", "Never mind", False),
 }
+NO_SLOT_KINDS = ("cancel", "cancel_many", "ooo")  # kinds that don't occupy a slot
 
 
 # ---------------------------------------------------------------- slot helpers (shared with tools)
@@ -86,6 +89,8 @@ class PendingAction:
     start: datetime | None = None
     duration: int | None = None  # sent to /slots only when the event type has length options
     booking_uid: str | None = None
+    booking_uids: tuple[str, ...] = ()  # cancel_many
+    previous_start: datetime | None = None  # reschedule: where it was, for Undo
     state: State = "pending"
     result: Booking | None = None
     error: str | None = None
@@ -106,18 +111,27 @@ class PendingAction:
                 emails = [a.email for a in self.result.attendees if a.email]
                 if emails:
                     rows.append(["Invite", f"Sent to {emails[0]}"])
-            strike_label = {"reschedule": "From", "cancel": "When"}.get(self.kind)
+            strike_label = {"reschedule": "From", "cancel": "When", "cancel_many": "Meeting"}.get(self.kind)
             rows = [r[:2] + [True] if r[0] == strike_label else r for r in rows]
-        return {"action_id": self.id, "state": self.state, "title": title, "rows": rows,
-                "badge": self._badge()}
+        out = {"action_id": self.id, "kind": self.kind, "state": self.state, "title": title, "rows": rows,
+               "badge": self._badge()}
+        if self.can_undo:
+            out["undo"] = True
+        return out
+
+    @property
+    def can_undo(self) -> bool:
+        """A finished move can be moved back (through a new card)."""
+        return (self.kind == "reschedule" and self.state == "done" and self.result is not None
+                and self.previous_start is not None)
 
     def _badge(self) -> list[str] | None:
         waiting = self.result is not None and self.result.status in ("pending", "unconfirmed")
         if self.state == "done":
             if waiting:
                 return ["mute", "Waiting for approval"]
-            return {"book": ["ok", "Booked"], "reschedule": ["ok", "Rescheduled"],
-                    "cancel": ["bad", "Cancelled"]}[self.kind]
+            return {"book": ["ok", "Booked"], "reschedule": ["ok", "Rescheduled"], "cancel": ["bad", "Cancelled"],
+                    "cancel_many": ["bad", "Cancelled"], "ooo": ["ok", "Out of office set"]}[self.kind]
         return {
             "dismissed": ["mute", "Not booked" if self.kind == "book" else "No change"],
             "replaced": ["mute", "Replaced by a newer request"],
@@ -196,7 +210,7 @@ async def execute(
         return await _run(action, cal, fmt, now)
     except CalComError as err:
         action.state, action.error = "failed", err.friendly()
-        slot_issue = action.kind != "cancel" and err.slot_problem
+        slot_issue = action.kind not in NO_SLOT_KINDS and err.slot_problem
         alternatives = await _alternatives(action, cal, fmt, now) if slot_issue else []
         return ExecResult(False, action, f"Nothing changed. {action.error}", alternatives=alternatives)
     except Exception:
@@ -223,6 +237,15 @@ async def _run(action: PendingAction, cal: CalComClient, fmt: TimeFmt, now: date
         action.state, action.result = "done", booking
         return ExecResult(True, action, f"cancelled {action.subject} ({fmt.label(current.start, current.end)}).")
 
+    if action.kind == "cancel_many":
+        return await _cancel_many(action, cal)
+    if action.kind == "ooo":
+        p = action.payload
+        entry = await cal.create_out_of_office(p["start"], p["end"], p["reason"], p.get("notes"))
+        action.state = "done"
+        return ExecResult(True, action, f"set out of office ({action.subject}), entry id {entry.id}. Nobody can book "
+                          "the user then; meetings already booked in that time are unchanged.")
+
     assert action.start is not None and action.event_type_id is not None
     if action.start <= now:
         action.state = "failed"
@@ -248,6 +271,30 @@ async def _run(action: PendingAction, cal: CalComClient, fmt: TimeFmt, now: date
     who = f" with {action.who}" if action.who else ""
     waiting = " It's waiting for approval." if booking.status in ("pending", "unconfirmed") else ""
     return ExecResult(True, action, f"{what} {action.subject}{who} {when}, uid {booking.uid}.{waiting}")
+
+
+async def _cancel_many(action: PendingAction, cal: CalComClient) -> ExecResult:
+    """Cancel each meeting in turn. One failure doesn't stop the rest; the note says what happened."""
+    reason = action.payload.get("cancellationReason")
+    done, skipped, failed = [], [], []
+    for uid in action.booking_uids:
+        try:
+            current = await cal.booking(uid)
+            if current.status in ("cancelled", "rejected"):
+                skipped.append(short_title(current))
+                continue
+            await cal.cancel(uid, reason)
+            done.append(short_title(current))
+        except CalComError as err:
+            failed.append(f"{uid} ({err.friendly()})")
+    action.state = "done" if done else "failed"
+    parts = [f"cancelled {len(done)} meeting{'s' if len(done) != 1 else ''}: {', '.join(done)}" if done else "cancelled nothing"]
+    if skipped:
+        parts.append(f"already cancelled: {', '.join(skipped)}")
+    if failed:
+        parts.append(f"failed: {', '.join(failed)}")
+        action.error = "; ".join(failed)
+    return ExecResult(bool(done), action, ". ".join(parts) + ".")
 
 
 async def _alternatives(action: PendingAction, cal: CalComClient, fmt: TimeFmt, now: datetime) -> list[dict[str, str]]:

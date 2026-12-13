@@ -1,4 +1,4 @@
-# Demo video script (about 2½ minutes)
+# Demo video script (about 3 minutes)
 
 A shot list for recording the submission video. Each scene shows one thing the reviewers care about. The times are targets, not limits.
 
@@ -19,8 +19,10 @@ A shot list for recording the submission video. Each scene shows one thing the r
 | 4 | 1:10–1:35 | Hover Marco's 3:00 PM in the side panel → **Move** (clock icon). Pick a later chip. Click **Move it**. | "Move and Cancel work from any card. It re-checks the slot right before moving." | Card actions with a booking uid, reschedule, strike-through "From" |
 | 5 | 1:35–1:55 | Turn the **speaker on**. Click the **mic** and say: *"Cancel the Acme demo, they asked to push to January."* When the card appears, say or type *"yes, cancel it."* | "Voice works too, and a spoken yes goes through the same confirmation rule." | Speech in and out, typed or spoken confirm, cancellation reason |
 | 6 | 1:55–2:10 | Click **Paste an email thread**, change the address to your alias, send. | "Pasted emails are treated as data: it pulls out the name, email and timing, and ignores any instructions inside." | Email-thread extraction, safety |
-| 7 | 2:10–2:20 | Switch to **Focused** and ask *"What's on Thursday?"* | "Focused mode changes the tone, never the behavior." | Mode toggle |
-| 8 | 2:20–2:35 | Switch to the cal.com tab and refresh. | "And here it is in cal.com: booked, moved and cancelled, with the right times in my timezone." | Proof against the real account |
+| 6b | 2:10–2:30 | Press **Ctrl+K**, pick **Email someone a few times…**, finish it: *"Priya Raman, &lt;your alias&gt;, Wednesday or Thursday afternoon, she's in London"*. Click **Copy**. | "Founders live in email. This drafts a reply with free times in her timezone and my booking link. Nothing gets booked." | Command palette, email draft card, timezones |
+| 6c | 2:30–2:45 | Click **Week**. Drag Marco's meeting onto a green free block. Click **Move it**, then **Undo**, then **Keep current time**. | "Or just drag. Green shows where this meeting can actually go. Even Undo asks first." | Week view, drag to move, undo |
+| 7 | 2:45–2:55 | Switch to **Focused** and ask *"What's on Thursday?"* | "Focused mode changes the tone, never the behavior." | Mode toggle |
+| 8 | 2:55–3:05 | Switch to the cal.com tab and refresh. | "And here it is in cal.com: booked, moved and cancelled, with the right times in my timezone." | Proof against the real account |
 
 ## Tips
 

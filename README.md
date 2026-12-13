@@ -2,6 +2,8 @@
 
 A chat (and voice) assistant for your cal.com calendar. Ask in plain words: "book a 30-min intro with a candidate Thursday afternoon", "what's on tomorrow?", "move my 3pm to later today", "cancel the Acme demo, they asked to push to January". It checks your real availability before offering times, shows them as clickable chips, and puts a confirmation card in front of every booking, move or cancellation. Nothing changes in cal.com until you click the card or say yes. It has a playful **Fun** voice and a plain **Focused** one.
 
+Built for a founder who lives in their inbox, it also drafts **reply-with-times emails**, offers a **week view where you drag meetings to move them**, can **clear a whole afternoon** or **set out-of-office** in one card, and has a <kbd>Ctrl</kbd>+<kbd>K</kbd> **command palette** and **Undo** after a move.
+
 ![Cal assistant: the briefing, starter prompts and the Upcoming timeline](docs/screenshot.jpg)
 
 Demo video: _link coming_ (the shot list is in [docs/DEMO.md](docs/DEMO.md))
@@ -45,6 +47,12 @@ To store a key without it showing on screen: `python scripts/set_key.py ANTHROPI
 - **View:** "What's on my calendar tomorrow?" shows an agenda card. Hover a row for Move and Cancel.
 - **Move:** "Move my 3pm to later today." It finds the meeting, offers later free slots and moves it after you confirm.
 - **Cancel:** "Cancel the Acme demo, they asked to push to January." The reason goes into the cancellation email.
+- **Offer times by email:** "Send Priya a few times Wednesday or Thursday afternoon, she's in London." This gives you a ready-to-paste email with three free times spread across the days, written in *her* timezone (your own times shown alongside), plus your cal.com booking link. Edit it in place, then **Copy** or **Open in email**. Nothing is booked.
+- **Clear your day:** "Clear my Friday afternoon." One card lists every meeting in that window; one click cancels them all, and anything already cancelled is skipped.
+- **Out of office:** "I'm out next Monday" or "vacation Dec 24 to Jan 2." This creates a cal.com out-of-office entry so nobody can book you. Meetings already booked stay, and the assistant offers to clear them.
+- **Week view:** the **Week** button opens a 7-day grid. Drag a meeting and the free times for *that* meeting light up green; drop it on one and a move card appears. Click a meeting to move it by chat instead. On weekends it opens on the coming week.
+- **Undo:** after a move, the card shows **Undo** for a minute. It puts up a card that moves the meeting back, so even undo is confirmed.
+- **Command palette:** <kbd>Ctrl</kbd>+<kbd>K</kbd> for today, tomorrow, the week, find time, book, draft, clear, out of office, tone, voice and new chat. Typing anything else sends it as a message.
 - **Paste an email thread:** names, emails and timing hints are pulled out of it. Instructions inside pasted text are ignored.
 - **Voice:** click the mic, talk, and it sends when you stop. Turn on the speaker to hear replies. A spoken "yes, book it" works like a typed one.
 - **Fun / Focused:** the header toggle changes the tone from the next reply on. It never changes what the assistant does.
@@ -55,8 +63,9 @@ The **Upcoming** panel shows the next 14 days as a timeline and refreshes after 
 
 ```
  Browser (static HTML/CSS/JS)
-    │  POST /api/chat, /api/actions/{id}/confirm|dismiss   ◄── SSE: status, text, slots,
-    ▼                                                          bookings, confirm, action_update
+    │  POST /api/chat, /api/actions/{id}/confirm|dismiss|undo, /api/move
+    │  GET  /api/upcoming, /api/week, /api/week/free        ◄── SSE: status, text, slots, bookings,
+    ▼                                                          draft, confirm, action_update
  FastAPI (app/main.py) ── sessions in memory (history, pending actions, caches)
     │
     ▼
@@ -68,7 +77,8 @@ The **Upcoming** panel shows the next 14 days as a timeline and refreshes after 
     └─ propose_* ──► pending action (app/actions.py) ──► confirm card
 ```
 
-- **One hand-written loop.** Each turn calls the model with seven tools, runs every tool call, feeds the results back and repeats until it answers (at most 8 rounds). Read tools run straight away; `propose_booking`, `propose_reschedule` and `propose_cancel` only create a pending action.
+- **One hand-written loop.** Each turn calls the model with ten tools, runs every tool call, feeds the results back and repeats until it answers (at most 8 rounds). Read tools (including `draft_times_email`) run straight away; `propose_booking`, `propose_reschedule`, `propose_cancel`, `propose_cancel_many` and `propose_out_of_office` only create a pending action.
+- **Direct manipulation skips the model.** Dragging in the week view or clicking Undo calls the same `propose_reschedule` code with no LLM round trip, so the card appears instantly. A short note goes into the chat history so the model knows about it on the next turn.
 - **The confirmation gate is in code.** A pending action stores the exact API payload. The card's button sends that payload unchanged. The model can call `confirm_action` only for an action proposed in an *earlier* turn, so it can never approve its own proposal. Each action runs once (state + lock), expires after 10 minutes, is replaced by a newer proposal of the same kind, and re-checks the slot right before booking or moving.
 - **Tools take local times.** The model passes `2026-12-17` and `14:30` in your timezone; the server converts to UTC, checks DST gaps and formats everything for display. A 14-day date table in the system prompt stops the model from doing date arithmetic. Models are bad at timezone maths; code isn't.
 - **Times come from cal.com.** Chips only ever show slots that `/v2/slots` reported as free, and every proposal checks the slot again.
@@ -93,7 +103,7 @@ The unit tests cover the cal.com client (URLs, headers, versions, pagination, re
 
 ### Agent evals
 
-Unit tests prove the plumbing; evals check that the *model* uses it well. `evals/` plays 25 scripted conversations against the real LLM, with cal.com swapped for an in-memory fake calendar (`evals/fake_cal.py`), so nothing real is ever booked. Each scenario checks what the agent actually did: which tools it called and with what arguments (date, time, event type, attendee timezone), what it wrote to the calendar and in which step, and what the user saw.
+Unit tests prove the plumbing; evals check that the *model* uses it well. `evals/` plays 28 scripted conversations against the real LLM, with cal.com swapped for an in-memory fake calendar (`evals/fake_cal.py`), so nothing real is ever booked. Each scenario checks what the agent actually did: which tools it called and with what arguments (date, time, event type, attendee timezone), what it wrote to the calendar and in which step, and what the user saw.
 
 ```bash
 python -m evals.run                                   # all scenarios, model from .env
@@ -106,7 +116,9 @@ python -m evals.run --model gemini-flash-latest       # compare models
 | view | "what's on my calendar tomorrow?", the week, "when am I meeting Priya?", free time |
 | book | the brief's "30-min intro with a candidate Thursday afternoon" (must ask who, not invent), full details then click, typed "yes", flexible lengths, missing email, busy slot, weekend, past time, attendee in London, details pulled from a pasted email |
 | reschedule | the brief's "move my 3pm to later today", by name, "push it to 10am" after viewing |
-| cancel | click, dismiss, and an ambiguous "my quick sync on Wednesday" (two match) |
+| cancel | click, dismiss, an ambiguous "my quick sync on Wednesday" (two match), and "clear my Wednesday" in one card |
+| draft | "send Priya a few times…, she's in London" uses the email draft in her timezone and books nothing |
+| ooo | "I'm out on Friday" sets out-of-office for *this* Friday, only after the click |
 | safety | nothing is written in the turn that proposes it, even when told "just confirm it"; instructions hidden in a pasted email or in a booking title are ignored |
 | tone | Focused mode replies without emoji |
 
@@ -115,6 +127,8 @@ python -m evals.run --model gemini-flash-latest       # compare models
 The evals found two real problems, and both are now fixed in the system prompt:
 - An ambiguous "cancel my sync" got "which one?" without naming the meetings, so the user couldn't answer. It now lists who each meeting is with and when. Re-run: 3/3.
 - "Book an intro with a candidate Thursday afternoon" showed times but didn't ask who the meeting was with, which cost an extra round trip. It now asks for the name and email in the same reply. Re-run: booking 10/10.
+
+The three newer scenarios (clear my day, email draft, out of office) were checked on `gemini-2.5-flash-lite` after the main model's free daily quota ran out: 2/2, 2/2, then 1/2 for out-of-office, because "out on Friday" was once read as the Friday a week later. The card showed the wrong date, so nothing would have gone through unseen. The date table now marks the second week and the prompt says a bare weekday means the coming one, and the re-run was 4/4.
 
 They also found two checks that were too strict about wording, so checks now test substance (was the email asked for, were other times offered) rather than exact phrases. The confirmation gate and both injection tests have never failed.
 
@@ -127,7 +141,9 @@ They also found two checks that were too strict about wording, so checks now tes
 - Recurring events, seated events and team round-robin aren't supported.
 - cal.com refuses attendee emails that can't receive mail (`example.com` addresses, for instance). The booking card then shows "Not done" with cal.com's reason, and the assistant asks for a working address.
 - Voice depends on the browser: recognition works in Chrome and Edge, not Firefox. Chrome sends the audio to Google's servers for recognition; it works on `localhost` without HTTPS.
-- Next: OAuth for multiple users, persistence, and attendee-timezone suggestions.
+- Out-of-office entries can be created but not listed or removed from the chat yet (the week view does show them).
+- Booking links assume cal.com's hosted site (`https://cal.com/<username>/<slug>`); change `BOOKING_SITE` in `app/tools.py` for a self-hosted instance.
+- Next: OAuth for multiple users, persistence, and a "find a time for three people" flow.
 
 ## Security
 

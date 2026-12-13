@@ -13,7 +13,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.calcom import Attendee, Booking, CalComError, EventType, Profile, Slot
+from app.calcom import Attendee, Booking, CalComError, EventType, OutOfOffice, Profile, Slot
 
 OWNER_TZ = "America/New_York"
 OWNER = Profile(id=1, username="alex", email="alex@owner.dev", name="Alex Kim",
@@ -66,6 +66,7 @@ class FakeCal:
     def __init__(self, bookings: list[Booking] | None = None) -> None:
         self.store: dict[str, Booking] = {b.uid: b for b in (bookings if bookings is not None else seed_bookings())}
         self.writes: list[dict[str, Any]] = []
+        self.ooo: list[OutOfOffice] = []
         self.reads: list[str] = []
         self._ids = itertools.count(1)
 
@@ -91,6 +92,7 @@ class FakeCal:
         minutes = duration or et.length
         tz = ZoneInfo(OWNER_TZ)
         busy = [(b.start, b.end) for b in self.store.values() if b.status in LIVE and b.uid != reschedule_uid]
+        busy += [(o.start, o.end) for o in self.ooo]
         out: list[Slot] = []
         day = start.astimezone(tz).date()
         while datetime.combine(day, time(0), tz) < end:
@@ -180,6 +182,20 @@ class FakeCal:
         self.store[uid] = replace(old, status="cancelled", cancellation_reason=reason)
         self.writes.append({"op": "cancel", "uid": uid, "reason": reason})
         return self.store[uid]
+
+    async def out_of_office(self) -> list[OutOfOffice]:
+        self.reads.append("ooo")
+        return list(self.ooo)
+
+    async def create_out_of_office(self, start_utc: datetime, end_utc: datetime, reason: str,
+                                   notes: str | None = None) -> OutOfOffice:
+        entry = OutOfOffice(id=len(self.ooo) + 1, start=start_utc, end=end_utc, reason=reason, notes=notes or "")
+        self.ooo.append(entry)
+        self.writes.append({"op": "ooo", "uid": f"ooo_{entry.id}", "start": start_utc, "end": end_utc, "reason": reason})
+        return entry
+
+    async def delete_out_of_office(self, ooo_id: int) -> None:
+        self.ooo = [o for o in self.ooo if o.id != ooo_id]
 
     async def aclose(self) -> None:
         return None

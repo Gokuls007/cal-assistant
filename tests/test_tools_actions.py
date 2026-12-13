@@ -90,7 +90,11 @@ def events(out, kind: str) -> list[dict[str, Any]]:
 def test_schemas_are_provider_neutral() -> None:
     schemas = {s["name"]: s for s in tool_schemas()}
     assert set(schemas) == {"get_event_types", "find_available_slots", "list_bookings", "propose_booking",
-                            "propose_reschedule", "propose_cancel", "confirm_action"}
+                            "propose_reschedule", "propose_cancel", "confirm_action", "draft_times_email",
+                            "propose_cancel_many", "propose_out_of_office"}
+    for schema in schemas.values():
+        assert "anyOf" not in json.dumps(schema["parameters"]), schema["name"]
+    assert schemas["propose_out_of_office"]["parameters"]["properties"]["reason"]["enum"][0] == "unspecified"
     params = schemas["propose_booking"]["parameters"]
     assert params["type"] == "object" and "anyOf" not in json.dumps(params) and "title" not in params
     assert set(params["required"]) == {"event_type_id", "date", "time", "attendee_name", "attendee_email"}

@@ -56,6 +56,8 @@ def build_briefing(bookings: list[Booking], now: datetime, fmt: TimeFmt, name: s
     local_now = fmt.local(now)
     today = local_now.date()
     first_name = (name or "").split()[0] if name and name.split() else ""
+    if first_name.islower():  # profiles often store "gokul"
+        first_name = first_name.capitalize()
     greeting = f"{_greeting(local_now.hour)}{', ' + first_name if first_name else ''}."
 
     todays = _on(bookings, today, fmt)

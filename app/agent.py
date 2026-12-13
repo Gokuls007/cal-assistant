@@ -114,11 +114,58 @@ class Agent:
                 return
             await emit(UIEvent("action_update", action.update_event()))
             what = {"book": "Nothing was booked", "reschedule": "The meeting keeps its time",
-                    "cancel": "Nothing was cancelled"}[action.kind]
+                    "cancel": "Nothing was cancelled", "cancel_many": "Nothing was cancelled",
+                    "ooo": "No out-of-office was set"}[action.kind]
             note = Message(role="user", content=f"(App note, not typed by the user: the user dismissed action "
                                                 f"{action.id}. {what}. Reply in one short line"
                                                 f"{' asking what should change' if action.kind == 'book' else ''}.)")
             await self._turn(session, note, emit, mode, confirm_allowed=False)
+
+    async def move(self, session: Session, uid: str, day: str, hhmm: str, emit: Emit) -> None:
+        """The user dragged a meeting in the week view: put up a move card, no model call."""
+        async with session.lock:
+            session.turn += 1
+            await self._direct_move(session, uid, day, hhmm, emit, why="dragged it in the week view")
+
+    async def undo(self, session: Session, action_id: str, emit: Emit) -> None:
+        """The user clicked Undo on a finished move: put up a card that moves it back."""
+        async with session.lock:
+            action = session.actions.get(action_id)
+            if action is None or not action.can_undo:
+                await emit(UIEvent("error", {"message": "There's nothing to undo on that card any more."}))
+                await emit(UIEvent("done", {}))
+                return
+            session.turn += 1
+            ctx = await self._context(session)
+            back = ctx.fmt.local(action.previous_start)  # type: ignore[arg-type]
+            await self._direct_move(session, action.result.uid, back.date().isoformat(), f"{back:%H:%M}", emit,  # type: ignore[union-attr]
+                                    why=f"clicked Undo on {action.id}")
+
+    async def _direct_move(self, session: Session, uid: str, day: str, hhmm: str, emit: Emit, *, why: str) -> None:
+        try:
+            ctx = await self._context(session)
+        except CalComError as err:
+            await emit(UIEvent("error", {"message": err.friendly()}))
+            await emit(UIEvent("done", {}))
+            return
+        sid = f"t{session.turn}-1"
+        await emit(UIEvent("status", {"id": sid, "text": "Checking the new time", "state": "running"}))
+        out = await run_tool("propose_reschedule", {"booking_uid": uid, "date": day, "time": hhmm}, ctx)
+        await emit(UIEvent("status", {"id": sid, "text": "Checking the new time", "state": "done" if out.ok else "error"}))
+        for event in out.events:
+            await emit(event)
+        if out.ok:
+            reply = "Card's up. Nothing moves until you confirm."
+            note = (f"(App note, not typed by the user: the user {why}, asking to move booking {uid} to {day} {hhmm}. "
+                    f"Card {out.content['action_id']} is on screen: {out.content['summary']}.)")
+        else:
+            reply = f"Can't move it there: {out.content.get('error', 'that time is not free')}"
+            note = f"(App note, not typed by the user: the user {why}, but moving booking {uid} to {day} {hhmm} failed: {out.content.get('error')})"
+        await emit(UIEvent("text", {"text": reply}))
+        session.history.append(Message(role="user", content=note))
+        session.history.append(Message(role="assistant", content=reply))
+        trim_history(session.history)
+        await emit(UIEvent("done", {}))
 
     # ------------------------------------------------------------ the loop
 
@@ -189,4 +236,5 @@ class Agent:
             await emit(UIEvent("done", {}))
 
 
-_RUNNING = {"book": "Booking", "reschedule": "Moving the meeting", "cancel": "Cancelling"}
+_RUNNING = {"book": "Booking", "reschedule": "Moving the meeting", "cancel": "Cancelling",
+            "cancel_many": "Cancelling meetings", "ooo": "Setting out of office"}

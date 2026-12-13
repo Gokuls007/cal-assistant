@@ -63,3 +63,8 @@ def test_longest_free_block_ignores_short_gaps() -> None:
     start, end = datetime(2026, 12, 14, 14, 0, tzinfo=timezone.utc), datetime(2026, 12, 14, 16, 0, tzinfo=timezone.utc)
     meeting = bk("x", "2026-12-14T14:20:00Z", "2026-12-14T15:00:00Z")
     assert longest_free_block([meeting], start, end) == (meeting.end, end)
+
+
+def test_lowercase_profile_names_are_capitalized():
+    out = build_briefing([], datetime(2026, 12, 14, 15, 2, tzinfo=timezone.utc), TimeFmt(zone("America/New_York")), "gokul s")
+    assert out["greeting"] == "Good morning, Gokul."

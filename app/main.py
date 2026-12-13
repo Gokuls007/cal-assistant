@@ -13,23 +13,23 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent import Agent, Emit
 from app.briefing import build_briefing
-from app.calcom import CalComClient, CalComError
+from app.calcom import CalComClient, CalComError, short_title
 from app.config import Settings, get_settings
 from app.llm import create_llm
 from app.llm.base import LLM, LLMError, Message
 from app.sessions import Session, SessionStore
-from app.timeutil import window
+from app.timeutil import parse_date, window
 from app.tools import HIDDEN_STATUSES, ToolContext, UIEvent, agenda_groups, utcnow
 
 log = logging.getLogger(__name__)
@@ -53,6 +53,21 @@ class ChatIn(BaseModel):
 class ActionIn(BaseModel):
     session_id: str = Field("", max_length=64)
     mode: str | None = None
+
+
+class MoveIn(BaseModel):
+    session_id: str = Field("", max_length=64)
+    uid: str = Field(..., max_length=80)
+    date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    time: str = Field(..., pattern=r"^\d{2}:\d{2}$")
+
+
+WEEK_DAYS = 7
+DAY_FIRST_HOUR, DAY_LAST_HOUR = 8, 19  # the week grid widens to fit earlier or later meetings
+
+
+def monday_of(day: date) -> date:
+    return day - timedelta(days=day.weekday())
 
 
 # ---------------------------------------------------------------- SSE plumbing
@@ -191,6 +206,88 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         live = [b for b in active if b.end > now]
         return {"groups": agenda_groups(live, ctx.fmt, today), "count": len(live),
                 "briefing": build_briefing(active, now, ctx.fmt, ctx.profile.name)}
+
+    @app.get("/api/week")
+    async def week(request: Request, start: str | None = Query(None, max_length=10)) -> dict[str, Any]:
+        """Seven days from the Monday of `start` (default: this week) for the week grid."""
+        r = rt(request)
+        ctx = await r.context()
+        fmt, now, today = ctx.fmt, ctx.now(), ctx.today()
+        try:
+            # On a weekend the useful week is the coming one.
+            first = monday_of(parse_date(start)) if start else monday_of(today + timedelta(days=2 if today.weekday() >= 5 else 0))
+        except ValueError:
+            return JSONResponse({"error": "start must be YYYY-MM-DD"}, status_code=400)  # type: ignore[return-value]
+        last = first + timedelta(days=WEEK_DAYS - 1)
+        lo, hi = window(first, None, None, fmt.tz)[0], window(last, None, None, fmt.tz)[1]
+        found = await r.cal.bookings(after_start=lo, before_end=hi)
+        try:
+            ooo = [o for o in await r.cal.out_of_office() if o.start < hi and o.end > lo]
+        except (CalComError, AttributeError):
+            ooo = []
+        first_hour, last_hour = DAY_FIRST_HOUR, DAY_LAST_HOUR
+        days = []
+        for i in range(WEEK_DAYS):
+            day = first + timedelta(days=i)
+            d_lo, d_hi = window(day, None, None, fmt.tz)
+            items = []
+            for b in sorted(found, key=lambda x: x.start):
+                if b.status in HIDDEN_STATUSES or not (d_lo <= b.start < d_hi):
+                    continue
+                s_, e_ = fmt.local(b.start), fmt.local(b.end)
+                top = s_.hour * 60 + s_.minute
+                first_hour = min(first_hour, s_.hour)
+                last_hour = max(last_hour, min(24, e_.hour + (1 if e_.minute else 0)) if e_.date() == s_.date() else 24)
+                who = ", ".join(a.name or a.email for a in b.attendees) or "no attendees"
+                items.append({"uid": b.uid, "title": short_title(b), "who": who, "top": top, "minutes": b.duration,
+                              "time_label": fmt.clock_range(b.start, b.end, short=True), "past": b.end <= now,
+                              "pending": b.status in ("pending", "unconfirmed"),
+                              "ref": f"{short_title(b)} with {who} on {fmt.date(b.start)} at {fmt.time(b.start)}"})
+            off = next((o.reason.replace("_", " ") for o in ooo if o.start < d_hi and o.end > d_lo), None)
+            days.append({"date": day.isoformat(), "dow": fmt.date(day).split(",")[0], "dom": day.day,
+                         "today": day == today, "past": day < today, "weekend": day.weekday() >= 5,
+                         "ooo": off, "items": items})
+        local_now = fmt.local(now)
+        return {"start": first.isoformat(), "prev": (first - timedelta(days=7)).isoformat(),
+                "next": (first + timedelta(days=7)).isoformat(),
+                "label": f"{fmt.short_date(first)} – {fmt.short_date(last)}", "tz": fmt.tz_abbr(now),
+                "hours": [first_hour, last_hour], "hour24": fmt.hour24,
+                "now": {"date": local_now.date().isoformat(), "minutes": local_now.hour * 60 + local_now.minute},
+                "days": days}
+
+    @app.get("/api/week/free")
+    async def week_free(request: Request, uid: str = Query(..., max_length=80),
+                        start: str = Query(..., max_length=10)) -> Any:
+        """Where a meeting could move to this week: free starts for its event type and length."""
+        r = rt(request)
+        ctx = await r.context()
+        booking = await r.cal.booking(uid)
+        if booking.event_type_id is None:
+            return {"minutes": booking.duration, "slots": []}
+        types = {t.id: t for t in await ctx.event_types()}
+        et = types.get(booking.event_type_id)
+        duration = booking.duration if et is None or et.length_options or booking.duration != et.length else None
+        first = monday_of(parse_date(start))
+        lo = max(window(first, None, None, ctx.fmt.tz)[0], ctx.now())
+        hi = window(first + timedelta(days=WEEK_DAYS - 1), None, None, ctx.fmt.tz)[1]
+        if hi <= lo:
+            return {"minutes": booking.duration, "slots": []}
+        slots = await r.cal.slots(booking.event_type_id, lo, hi, ctx.fmt.tz.key, duration=duration, reschedule_uid=uid)
+        out = [{"date": ctx.fmt.local(sl.start).date().isoformat(), "time": f"{ctx.fmt.local(sl.start):%H:%M}"}
+               for sl in slots if sl.start > ctx.now() and sl.start != booking.start]
+        return {"minutes": booking.duration, "slots": out}
+
+    @app.post("/api/move")
+    async def move(body: MoveIn, request: Request) -> StreamingResponse:
+        r = rt(request)
+        session = r.sessions.get(body.session_id)
+        return r.stream(lambda emit: r.agent.move(session, body.uid, body.date, body.time, emit))
+
+    @app.post("/api/actions/{action_id}/undo")
+    async def undo(action_id: str, body: ActionIn, request: Request) -> StreamingResponse:
+        r = rt(request)
+        session = r.sessions.get(body.session_id)
+        return r.stream(lambda emit: r.agent.undo(session, action_id, emit))
 
     @app.post("/api/chat")
     async def chat(body: ChatIn, request: Request) -> Any:

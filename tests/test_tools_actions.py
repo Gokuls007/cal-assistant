@@ -383,3 +383,21 @@ async def test_cannot_cancel_a_cancelled_or_missing_booking(ctx: ToolContext, ap
     api.get("/bookings/nope").respond(404, json={"status": "error", "error": {"code": "NotFoundException", "message": "nope"}})
     assert "already cancelled" in (await run_tool("propose_cancel", {"booking_uid": "gone"}, ctx)).content["error"]
     assert "No booking with uid" in (await run_tool("propose_cancel", {"booking_uid": "nope"}, ctx)).content["error"]
+
+
+# ---------------------------------------------------------------- card titles
+
+
+def test_short_title_trims_cal_default_titles() -> None:
+    from app.calcom import parse_booking
+    from app.tools import short_title
+
+    default = "30 min meeting between gokul Sathish and Marco Silva"
+    with_note = parse_booking(booking_json("x", title=default, bookingFieldsResponses={"notes": "Weekly sync with Marco"}))
+    no_note = parse_booking(booking_json("y", title=default, bookingFieldsResponses={}))
+    long_note = parse_booking(booking_json("z", title=default, bookingFieldsResponses={"notes": "a" * 60}))
+    custom = parse_booking(booking_json("w", title="Board meeting"))
+    assert short_title(with_note) == "Weekly sync with Marco"
+    assert short_title(no_note) == "30 min meeting"
+    assert short_title(long_note) == "30 min meeting"
+    assert short_title(custom) == "Board meeting"

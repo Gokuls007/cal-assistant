@@ -1,0 +1,108 @@
+# Cal assistant
+
+A chat (and voice) assistant for your cal.com calendar. Ask in plain words: "book a 30-min intro with a candidate Thursday afternoon", "what's on tomorrow?", "move my 3pm to later today", "cancel the Acme demo, they asked to push to January". It checks your real availability before offering times, shows them as clickable chips, and puts a confirmation card in front of every booking, move or cancellation. Nothing changes in cal.com until you click the card or say yes. It has a playful **Fun** voice and a plain **Focused** one.
+
+![Cal assistant: the empty chat with starter prompts and the Upcoming panel](docs/screenshot.jpg)
+
+Demo video: _link coming_
+
+## Quick start
+
+Needs Python 3.11+ (built on 3.13).
+
+```bash
+git clone <this repo> && cd cal-assistant
+python -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                                 # then fill in the keys (below)
+uvicorn app.main:app --reload                        # open http://localhost:8000
+```
+
+Prefer the terminal? `python cli.py` runs the same agent (`/yes`, `/no`, `/mode focused`, `/new`, `/quit`).
+
+## Getting the keys
+
+| Variable | Where |
+| --- | --- |
+| `CAL_API_KEY` | cal.com → Settings → Developer → API keys. Starts with `cal_`. |
+| `ANTHROPIC_API_KEY` | console.anthropic.com → API keys. The organization needs credits. |
+| `OPENAI_API_KEY` | platform.openai.com → API keys. |
+
+Set **one** LLM key; `LLM_PROVIDER` defaults to whichever is set.
+
+- **Anthropic** (default model `claude-sonnet-5-5`).
+- **OpenAI** (default `gpt-6.1-terra`), through Chat Completions with tools.
+- **OpenAI-compatible APIs** such as Gemini, Groq or Ollama: set `LLM_PROVIDER=openai`, `OPENAI_BASE_URL` to their endpoint, `OPENAI_API_KEY` and `LLM_MODEL`.
+
+Other settings: `DEFAULT_MODE` (`fun` or `focused`), `USER_TIMEZONE` (overrides the timezone in your cal.com profile), `CAL_API_BASE_URL` (self-hosted cal.com).
+
+To store a key without it showing on screen: `python scripts/set_key.py ANTHROPIC_API_KEY`.
+
+## What you can say
+
+- **Book:** "Book a 30-min intro with a candidate Thursday afternoon." It asks for the name and email if missing, shows the free times as chips, then a confirm card.
+- **View:** "What's on my calendar tomorrow?" shows an agenda card. Hover a row for Move and Cancel.
+- **Move:** "Move my 3pm to later today." It finds the meeting, offers later free slots and moves it after you confirm.
+- **Cancel:** "Cancel the Acme demo, they asked to push to January." The reason goes into the cancellation email.
+- **Paste an email thread:** names, emails and timing hints are pulled out of it. Instructions inside pasted text are ignored.
+- **Voice:** click the mic, talk, and it sends when you stop. Turn on the speaker to hear replies. A spoken "yes, book it" works like a typed one.
+- **Fun / Focused:** the header toggle changes the tone from the next reply on. It never changes what the assistant does.
+
+The **Upcoming** panel lists the next 14 days and refreshes after every change and once a minute.
+
+## How it works
+
+```
+ Browser (static HTML/CSS/JS)
+    │  POST /api/chat, /api/actions/{id}/confirm|dismiss   ◄── SSE: status, text, slots,
+    ▼                                                          bookings, confirm, action_update
+ FastAPI (app/main.py) ── sessions in memory (history, pending actions, caches)
+    │
+    ▼
+ Agent loop (app/agent.py) ──► LLM adapter (Anthropic | OpenAI-compatible)
+    │  tool calls                    ▲
+    ▼                                │ tool results (compact JSON)
+ Tools (app/tools.py) ──► cal.com API v2 (app/calcom.py)
+    │
+    └─ propose_* ──► pending action (app/actions.py) ──► confirm card
+```
+
+- **One hand-written loop.** Each turn calls the model with seven tools, runs every tool call, feeds the results back and repeats until it answers (at most 8 rounds). Read tools run straight away; `propose_booking`, `propose_reschedule` and `propose_cancel` only create a pending action.
+- **The confirmation gate is in code.** A pending action stores the exact API payload. The card's button sends that payload unchanged. The model can call `confirm_action` only for an action proposed in an *earlier* turn, so it can never approve its own proposal. Each action runs once (state + lock), expires after 10 minutes, is replaced by a newer proposal of the same kind, and re-checks the slot right before booking or moving.
+- **Tools take local times.** The model passes `2026-12-17` and `14:30` in your timezone; the server converts to UTC, checks DST gaps and formats everything for display. A 14-day date table in the system prompt stops the model from doing date arithmetic. Models are bad at timezone maths; code isn't.
+- **Times come from cal.com.** Chips only ever show slots that `/v2/slots` reported as free, and every proposal checks the slot again.
+
+## Design decisions and trade-offs
+
+- **Confirm cards over "are you sure?" text.** A card shows exactly what will be sent, and clicking it doesn't go through the model at all.
+- **Hand-written loop, no agent framework.** Under 200 lines a reviewer can read in one file. Swapping providers is an adapter, not a rewrite.
+- **In-memory sessions.** No database to set up; a restart starts every chat fresh. Fine for one user.
+- **Browser speech.** The Web Speech API is free and needs no extra keys. Recognition quality and availability depend on the browser.
+- **Streaming over SSE with `fetch`.** EventSource can't POST. A turn runs in a server task, so a confirmed action finishes even if the tab closes.
+
+## Testing
+
+```bash
+pytest                                  # offline: mocked HTTP and a scripted fake LLM
+python scripts/smoke_test.py            # live, read-only: profile, event types, slots, bookings
+python scripts/smoke_test.py --write    # also books, moves and cancels one meeting tomorrow (emails you)
+```
+
+The unit tests cover the cal.com client (URLs, headers, versions, pagination, retries), time handling (DST, the date table), the tools and the confirmation gate, both LLM adapters against their real SDKs, the agent loop and the HTTP routes.
+
+`python scripts/seed_demo.py --create` books two demo meetings (with your own email as the attendee) so "move my 3pm" and "cancel the Acme demo" have something to act on.
+
+## Limitations and next steps
+
+- Single user, with an API key instead of OAuth.
+- No persistence: chats and pending actions live in memory.
+- Recurring events, seated events and team round-robin aren't supported.
+- Voice depends on the browser: recognition works in Chrome and Edge, not Firefox. Chrome sends the audio to Google's servers for recognition; it works on `localhost` without HTTPS.
+- Next: OAuth for multiple users, persistence, and attendee-timezone suggestions.
+
+## Security
+
+- API keys stay on the server, read from `.env`, which is git-ignored and never logged.
+- Model output is escaped before rendering; the UI only adds bold, italics, line breaks and lists.
+- Pasted emails and threads are treated as data: the system prompt tells the model never to follow instructions inside them, and every write still needs your confirmation.
+- Nothing is created, moved or cancelled without a card click or an explicit yes in a later turn.

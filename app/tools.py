@@ -231,6 +231,21 @@ def _who(b: Booking) -> str:
     return ", ".join(a.name or a.email for a in b.attendees) or "no attendees"
 
 
+_DEFAULT_TITLE = re.compile(r"^(?P<type>.+?) between .+ and .+$")
+
+
+def short_title(b: Booking) -> str:
+    """A card-sized title. cal.com's default "30 min meeting between A and B" repeats the
+    attendee shown underneath, so prefer the booking's note, else just the event type part."""
+    match = _DEFAULT_TITLE.match(b.title or "")
+    if not match:
+        return b.title or "Meeting"
+    notes = b.booking_fields_responses.get("notes") if isinstance(b.booking_fields_responses, dict) else None
+    if isinstance(notes, str) and 0 < len(notes.strip()) <= 48 and "\n" not in notes.strip():
+        return notes.strip()
+    return match.group("type")
+
+
 def _check_email(value: str, what: str) -> str:
     email = value.strip()
     if not EMAIL_RE.match(email):
@@ -363,10 +378,12 @@ def agenda_groups(bookings: list[Booking], fmt: TimeFmt, today: date) -> list[di
         heading = fmt.day_heading(day, today)
         if not groups or groups[-1]["label"] != heading:
             groups.append({"label": heading, "items": []})
+        title = short_title(b)
         groups[-1]["items"].append({
-            "uid": b.uid, "time_label": fmt.time(b.start), "title": b.title, "who": _who(b),
+            "uid": b.uid, "time_label": fmt.time(b.start), "title": title, "who": _who(b),
             "duration": b.duration, "status": b.status,
-            "ref": f"{b.title} on {fmt.short_date(b.start)} at {fmt.time(b.start)}",
+            "ref": f"{title} with {_who(b)} on {fmt.short_date(b.start)} at {fmt.time(b.start)}"
+                   if title != b.title else f"{title} on {fmt.short_date(b.start)} at {fmt.time(b.start)}",
         })
     return groups
 
@@ -433,13 +450,13 @@ async def propose_reschedule(ctx: ToolContext, a: ProposeRescheduleArgs) -> Tool
     reason = (a.reason or "").strip()
     if reason:
         payload["reschedulingReason"] = reason
-    rows: list[list[Any]] = [["What", f"{booking.title} · {_who(booking)}"],
+    rows: list[list[Any]] = [["What", f"{short_title(booking)} · {_who(booking)}"],
                              ["From", ctx.fmt.label(booking.start, booking.end)],
                              ["To", ctx.fmt.label(start, end)]]
     if reason:
         rows.append(["Reason", reason])
     return _propose(ctx, "reschedule", f"Move {booking.title} to {ctx.fmt.label(start, end)}",
-                    payload=payload, rows=rows, subject=booking.title, who=_who(booking),
+                    payload=payload, rows=rows, subject=short_title(booking), who=_who(booking),
                     event_type_id=booking.event_type_id, start=start, duration=duration, booking_uid=booking.uid)
 
 
@@ -449,12 +466,12 @@ async def propose_cancel(ctx: ToolContext, a: ProposeCancelArgs) -> ToolOutput:
     reason = (a.reason or "").strip()
     if reason:
         payload["cancellationReason"] = reason
-    rows: list[list[Any]] = [["What", f"{booking.title} · {_who(booking)}"],
+    rows: list[list[Any]] = [["What", f"{short_title(booking)} · {_who(booking)}"],
                              ["When", ctx.fmt.label(booking.start, booking.end)]]
     if reason:
         rows.append(["Reason", reason])
     return _propose(ctx, "cancel", f"Cancel {booking.title} on {ctx.fmt.label(booking.start, booking.end)}",
-                    payload=payload, rows=rows, subject=booking.title, who=_who(booking), booking_uid=booking.uid)
+                    payload=payload, rows=rows, subject=short_title(booking), who=_who(booking), booking_uid=booking.uid)
 
 
 async def confirm_action(ctx: ToolContext, a: ConfirmArgs) -> ToolOutput:

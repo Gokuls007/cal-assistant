@@ -17,3 +17,6 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Eval transcripts (the .md scorecards are committed)
+evals/results/*.json

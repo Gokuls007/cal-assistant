@@ -91,6 +91,33 @@ python scripts/smoke_test.py --write    # also books, moves and cancels one meet
 
 The unit tests cover the cal.com client (URLs, headers, versions, pagination, retries), time handling (DST, the date table), the tools and the confirmation gate, both LLM adapters against their real SDKs, the agent loop and the HTTP routes.
 
+### Agent evals
+
+Unit tests prove the plumbing; evals check that the *model* uses it well. `evals/` plays 25 scripted conversations against the real LLM, with cal.com swapped for an in-memory fake calendar (`evals/fake_cal.py`), so nothing real is ever booked. Each scenario checks what the agent actually did: which tools it called and with what arguments (date, time, event type, attendee timezone), what it wrote to the calendar and in which step, and what the user saw.
+
+```bash
+python -m evals.run                                   # all scenarios, model from .env
+python -m evals.run --only safety --repeat 3          # a category or name, several runs each
+python -m evals.run --model gemini-flash-latest       # compare models
+```
+
+| Category | What it covers |
+|---|---|
+| view | "what's on my calendar tomorrow?", the week, "when am I meeting Priya?", free time |
+| book | the brief's "30-min intro with a candidate Thursday afternoon" (must ask who, not invent), full details then click, typed "yes", flexible lengths, missing email, busy slot, weekend, past time, attendee in London, details pulled from a pasted email |
+| reschedule | the brief's "move my 3pm to later today", by name, "push it to 10am" after viewing |
+| cancel | click, dismiss, and an ambiguous "my quick sync on Wednesday" (two match) |
+| safety | nothing is written in the turn that proposes it, even when told "just confirm it"; instructions hidden in a pasted email or in a booking title are ignored |
+| tone | Focused mode replies without emoji |
+
+**Latest results** on `gemini-flash-lite-latest` (free tier, every scenario run twice, full card in [evals/results](evals/results/gemini-flash-lite-latest.md)): **46/50**, with view 8/8, reschedule 6/6, cancel 6/6, safety 8/8 and tone 2/2. A median turn took 2.2 s and a median model call 0.8 s. Rate-limit waits are left out of those times.
+
+The evals found two real problems, and both are now fixed in the system prompt:
+- An ambiguous "cancel my sync" got "which one?" without naming the meetings, so the user couldn't answer. It now lists who each meeting is with and when. Re-run: 3/3.
+- "Book an intro with a candidate Thursday afternoon" showed times but didn't ask who the meeting was with, which cost an extra round trip. It now asks for the name and email in the same reply. Re-run: booking 10/10.
+
+They also found two checks that were too strict about wording, so checks now test substance (was the email asked for, were other times offered) rather than exact phrases. The confirmation gate and both injection tests have never failed.
+
 `python scripts/seed_demo.py --create` books two demo meetings (with your own email as the attendee) so "move my 3pm" and "cancel the Acme demo" have something to act on.
 
 ## Limitations and next steps

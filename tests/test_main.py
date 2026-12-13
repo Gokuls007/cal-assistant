@@ -119,7 +119,17 @@ async def test_chat_streams_events_in_order(api, cal, http) -> None:
     fs = frames(res.text)
     assert types(fs) == ["status", "bookings", "status", "text", "done"]
     assert of(fs, "status")[1]["state"] == "done"
-    assert "Focused" in rt.llm.calls[0][0] or "focused" in rt.llm.calls[0][0].lower()
+    assert "Voice (Focused mode)" in rt.llm.calls[0][0]
+
+
+async def test_switching_mode_changes_only_the_next_reply(api, cal, http) -> None:
+    rt = runtime(cal, say("Hi there."), say("Hello."), say("Hey."))
+    client = http(rt)
+    for mode in ("fun", "focused", "nonsense"):
+        await client.post("/api/chat", json={"session_id": "s1", "message": "hi", "mode": mode})
+    voices = ["Voice (Fun mode)" in s for s, _ in rt.llm.calls]
+    assert voices == [True, False, True]  # unknown values fall back to the default
+    assert len(rt.llm.calls[2][1]) == 5  # same session: history kept across the switch
 
 
 async def test_ref_reaches_the_model(api, cal, http) -> None:

@@ -20,12 +20,20 @@
 <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M5 6h.01M5 12h.01M5 18h.01"/></symbol>
 <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></symbol>
 <symbol id="i-retry" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v5h5"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+<symbol id="i-vol" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
+<symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></symbol>
 </svg>
 
 <div class="app">
 <header class="top">
 <div class="brand"><span class="logo"><svg class="i" aria-hidden="true"><use href="#i-cal"/></svg></span>Cal assistant</div>
 <div class="acct"><span class="dot" id="acctDot" aria-hidden="true"></span><span id="acct">Connecting…</span></div>
+<div class="mode" role="group" aria-label="Tone">
+<button type="button" data-mode="fun" aria-pressed="true">Fun</button>
+<button type="button" data-mode="focused" aria-pressed="false">Focused</button>
+</div>
+<button type="button" class="ibtn" id="speak" aria-pressed="false" aria-label="Read replies aloud" title="Read replies aloud"><svg class="i" aria-hidden="true"><use href="#i-mute"/></svg></button>
 <button type="button" class="rbtn" id="railBtn" aria-label="Upcoming" aria-expanded="false" aria-controls="rail"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg><span class="lbl">Upcoming</span></button>
 <button type="button" id="newChat" aria-label="New chat"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span class="lbl">New chat</span></button>
 </header>
@@ -42,6 +50,7 @@
 <form class="composer" id="composer">
 <div class="box">
 <textarea id="input" rows="1" placeholder="Book, move or cancel a meeting…" aria-label="Message"></textarea>
+<button type="button" class="mic" id="mic" aria-pressed="false" aria-label="Speak a message" title="Speak a message" hidden><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
 <button type="submit" class="send" id="send" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
 </div>
 <div class="hint">Enter to send · Shift+Enter for a new line · Ctrl+K to focus</div>

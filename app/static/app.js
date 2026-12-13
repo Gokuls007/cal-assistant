@@ -146,7 +146,7 @@ function errorBox(el, message, retry) {
 // ---------------------------------------------------------------- one streamed turn
 
 class Turn {
-  constructor(el, retry) { this.el = el; this.retry = retry; this.textEl = null; this.buf = ''; this.trace = null; this.done = false; this.spoken = []; }
+  constructor(el, retry) { this.el = el; this.retry = retry; this.textEl = null; this.buf = ''; this.trace = null; this.done = false; this.spoken = []; this.summary = ''; this.failed = ''; }
   status(d) {
     if (!this.trace) { this.trace = document.createElement('ul'); this.trace.className = 'trace'; this.el.prepend(this.trace); }
     let li = [...this.trace.children].find(x => x.dataset.id === d.id);
@@ -158,8 +158,10 @@ class Turn {
     scrollDown();
   }
   text(d) {
-    if (!this.textEl) { this.textEl = document.createElement('div'); this.textEl.className = 'text'; this.el.append(this.textEl); this.buf = ''; }
-    this.buf += d.delta ?? d.text ?? '';
+    if (!this.textEl) { this.textEl = document.createElement('div'); this.textEl.className = 'text'; this.el.append(this.textEl); this.buf = ''; this.spoken.push(''); }
+    const piece = d.delta ?? d.text ?? '';
+    this.buf += piece;
+    this.spoken[this.spoken.length - 1] += piece;
     this.textEl.innerHTML = md(this.buf);
     scrollDown();
   }
@@ -171,16 +173,18 @@ class Turn {
         this.textEl = null;
         if (d.title) { const t = document.createElement('div'); t.className = 'ctitle'; t.textContent = d.title; this.el.append(t); }
         chips(this.el, (d.slots || []).map(s => [s.label, s.message || s.label]));
+        this.summary = (d.slots || []).length ? `I've put up ${d.slots.length === 1 ? 'one time' : `${d.slots.length} times`} to pick from.` : this.summary;
         return;
       case 'bookings': {
         this.textEl = null;
+        this.summary = 'Your meetings are on screen.';
         const ag = document.createElement('div'); ag.className = 'ag'; ag.innerHTML = agendaHTML(d.groups || []);
         this.el.append(ag); scrollDown(); return;
       }
-      case 'confirm': this.textEl = null; return addCard(this.el, d);
+      case 'confirm': this.textEl = null; this.summary = cardSummary(d); return addCard(this.el, d);
       case 'action_update': return updateCard(this.el, d);
       case 'refresh_upcoming': return loadUpcoming();
-      case 'error': this.textEl = null; return errorBox(this.el, d.message || 'Something went wrong.', this.retry);
+      case 'error': this.textEl = null; this.failed = d.message || 'Something went wrong.'; return errorBox(this.el, this.failed, this.retry);
       case 'done': this.done = true; return;
     }
   }
@@ -226,17 +230,21 @@ async function stream(url, body, turn) {
 async function send(text, ref = null, { echo = true } = {}) {
   text = String(text).trim();
   if (!text || busy) return;
+  voice.hush();
   setBusy(true);
   if (echo) addUser(text);
   const turn = new Turn(botEl(), () => send(text, ref, { echo: false }));
   await stream('/api/chat', { session_id: sessionId, message: text, mode, ref }, turn);
+  voice.speakTurn(turn);
   setBusy(false);
 }
 async function runAction(actionId, act, card) {
   if (busy) return;
+  voice.hush();
   setBusy(true);
   const turn = new Turn(botEl(), () => runAction(actionId, act, card));
   await stream(`/api/actions/${encodeURIComponent(actionId)}/${act}`, { session_id: sessionId, mode }, turn);
+  voice.speakTurn(turn);
   if (card && card.dataset.state === 'working') { // stream failed before an update arrived: let them try again
     delete card.dataset.state;
     const d = card.querySelector('.acts');
@@ -244,6 +252,113 @@ async function runAction(actionId, act, card) {
   }
   setBusy(false);
 }
+
+// ---------------------------------------------------------------- tone and voice
+
+function setMode(m, remember = true) {
+  mode = m === 'focused' ? 'focused' : 'fun';
+  if (remember) store.set('cal.mode', mode);
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+}
+
+// "Thu, Dec 17 · 2:30–3:00 PM EST" -> "2:30 PM Thursday", for the spoken line about a card.
+const DAYS = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
+function spokenWhen(value) {
+  const m = String(value || '').match(/(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^·]*·\s*(\d{1,2}(?::\d{2})?)(.*)$/);
+  if (!m) return '';
+  const ampm = (m[3].match(/\b(AM|PM)\b/) || [])[1];
+  return `${m[2]}${ampm ? ' ' + ampm : ''} ${DAYS[m[1]]}`;
+}
+function cardSummary(d) {
+  const row = label => ((d.rows || []).find(r => r[0] === label) || [])[1];
+  const when = spokenWhen(row(d.kind === 'reschedule' ? 'To' : 'When'));
+  const what = { book: 'confirmation', reschedule: 'move', cancel: 'cancellation' }[d.kind] || 'confirmation';
+  return `I've put a ${what} card up${when ? ` for ${when}` : ''}.`;
+}
+function speakable(text) {
+  return plain(text)
+    .replace(/(\d)\s*[–-]\s*(\d)/g, '$1 to $2')
+    .replace(/\s*[·•]\s*/g, ', ')
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/\s+/g, ' ').trim();
+}
+
+const voice = (() => {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+  const mic = $('#mic'), speakBtn = $('#speak');
+  let on = store.get('cal.speak') === '1' && !!synth;
+  let rec = null, base = '';
+
+  function paintSpeaker() {
+    speakBtn.setAttribute('aria-pressed', String(on));
+    speakBtn.innerHTML = icon(on ? 'vol' : 'mute');
+    const what = on ? 'Stop reading replies aloud' : 'Read replies aloud';
+    speakBtn.setAttribute('aria-label', what);
+    speakBtn.title = Recognition ? what : `${what}. Voice input needs Chrome or Edge; this browser has no speech recognition, so the mic is hidden.`;
+  }
+  function hush() { if (synth) synth.cancel(); }
+  function say(text) {
+    if (!on || !synth || !text) return;
+    hush();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = navigator.language || 'en-US';
+    u.rate = mode === 'fun' ? 1.05 : 1;
+    synth.speak(u);
+  }
+  function speakTurn(turn) {
+    if (!on) return;
+    const words = turn.spoken.map(speakable).filter(Boolean).join(' ');
+    say(words || speakable(turn.summary) || speakable(turn.failed));
+  }
+  function stopListening() { if (rec) rec.stop(); }
+  function listen() {
+    hush();
+    if (rec) return stopListening();
+    rec = new Recognition();
+    rec.lang = navigator.language || 'en-US';
+    rec.interimResults = true;
+    rec.continuous = false;
+    base = input.value.trim() ? input.value.trim() + ' ' : '';
+    let finalText = '';
+    mic.classList.add('on'); mic.setAttribute('aria-pressed', 'true'); mic.setAttribute('aria-label', 'Stop listening');
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
+      }
+      input.value = base + finalText + interim; autosize();
+    };
+    rec.onerror = e => {
+      const why = { 'not-allowed': 'Microphone access is blocked. Allow it in the address bar and try again.',
+        'service-not-allowed': 'Microphone access is blocked. Allow it in the address bar and try again.',
+        'no-speech': "I didn't hear anything. Click the mic and try again.",
+        'audio-capture': 'No microphone found.',
+        'network': "Speech recognition couldn't reach its service." }[e.error];
+      if (why) input.placeholder = why;
+    };
+    rec.onend = () => {
+      rec = null;
+      mic.classList.remove('on'); mic.setAttribute('aria-pressed', 'false'); mic.setAttribute('aria-label', 'Speak a message');
+      const text = (base + finalText).trim();
+      if (finalText.trim() && !busy) { input.value = ''; autosize(); send(text); }
+      setTimeout(() => { input.placeholder = 'Book, move or cancel a meeting…'; }, 4000);
+    };
+    try { rec.start(); } catch (e) { rec = null; mic.classList.remove('on'); }
+  }
+
+  if (Recognition) { mic.hidden = false; mic.addEventListener('click', listen); }
+  if (synth) {
+    speakBtn.addEventListener('click', () => { on = !on; store.set('cal.speak', on ? '1' : '0'); if (!on) hush(); paintSpeaker(); });
+    paintSpeaker();
+  } else if (!Recognition) {
+    speakBtn.hidden = true;
+  } else {
+    speakBtn.disabled = true; speakBtn.title = "This browser can't read replies aloud.";
+  }
+  return { hush, speakTurn, stopListening };
+})();
 
 // ---------------------------------------------------------------- header and side panel
 
@@ -256,7 +371,7 @@ async function loadMe() {
     acct.textContent = `${me.username} · ${me.time_zone}`;
     dot.className = 'dot ' + (me.llm && me.llm.error ? 'bad' : 'ok');
     acct.parentElement.title = me.llm && me.llm.error ? `cal.com connected, but the AI model isn't: ${me.llm.error}` : `Connected to cal.com as ${me.name || me.username}`;
-    if (!store.get('cal.mode') && me.default_mode) mode = me.default_mode;
+    if (!store.get('cal.mode') && me.default_mode) setMode(me.default_mode, false);
   } catch (e) {
     acct.textContent = 'cal.com not connected';
     dot.className = 'dot bad';
@@ -300,6 +415,7 @@ function closeRail() { rail.classList.remove('open'); $('#railBtn').setAttribute
 function submit() { const v = input.value; if (!v.trim() || busy) return; input.value = ''; autosize(); send(v); }
 function newChat() {
   sessionId = newId(); store.set('cal.session', sessionId);
+  voice.hush(); voice.stopListening();
   cards.clear();
   log.querySelectorAll('.msg').forEach(x => x.remove());
   $('#empty').hidden = false;
@@ -326,10 +442,13 @@ $('.chat').addEventListener('click', closeRail);
 window.addEventListener('resize', autosize);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadUpcoming(); });
 
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+setMode(mode, false);
 chips($('#starters'), STARTERS);
 loadMe();
 loadUpcoming();
 
 // for tests and debugging in the console
-window.calAssistant = { md, plain, replay: events => { const t = new Turn(botEl(), null); for (const [k, d] of events) t.handle(k, d); return t; } };
+window.calAssistant = { md, plain, speakable, cardSummary, mode: () => mode, replay: events => { const t = new Turn(botEl(), null); for (const [k, d] of events) t.handle(k, d); return t; } };
 }

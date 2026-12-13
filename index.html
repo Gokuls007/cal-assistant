@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cal assistant prototype</title>
+<meta name="claude:search" content="Clickable prototype of a chat-based scheduling assistant for cal.com. You type requests such as booking an intro call, checking tomorrow's calendar, moving a meeting or cancelling one, and a scripted assistant answers with time buttons, confirmation cards and an upcoming-meetings panel. Clean monochrome chat app layout, similar to an inbox-style AI assistant.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#141414);--side:light-dark(#f7f7f6,#1a1a1a);--ink:light-dark(#151515,#ededeb);--mute:light-dark(#5e5e5a,#a6a6a1);--line:light-dark(#e4e4e1,#2d2d2d);--soft:light-dark(#f0f0ee,#242424);--acc:light-dark(#1d58d8,#82abff);--accbg:light-dark(#e8effd,#1d2a44);--ok:light-dark(#16723a,#63d28f);--okbg:light-dark(#e4f4e9,#16301f);--bad:light-dark(#b3261e,#ff8d82);--badfill:light-dark(#c4321f,#d9473c);--badbg:light-dark(#fdeceb,#3b1a17)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:transparent;border-radius:8px;min-height:36px;padding:0 12px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+button:hover{background:var(--soft)}
+button:disabled{cursor:default}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+[hidden]{display:none!important}
+.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.spin{width:12px;height:12px;flex:none;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:sp .7s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M16 3v4M8 3v4M4 11h16"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M5 6h.01M5 12h.01M5 18h.01"/></symbol>
+</svg>
+
+<style>
+.app{height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr)}
+.top{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:16px}
+.logo{width:30px;height:30px;border-radius:8px;background:var(--ink);color:var(--bg);display:grid;place-items:center}
+.acct{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.brand{white-space:nowrap}
+.top button{font-size:14px}
+.rbtn{display:none}
+.proto{font-size:13px;color:var(--mute);padding:6px 16px;border-bottom:1px solid var(--line);background:var(--side);display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center}
+.proto button{min-height:28px;font-size:13px;padding:0 10px;margin-left:auto}
+@media(max-width:680px){.acct #acct{display:none}.rbtn{display:inline-flex}}
+@media(max-width:520px){.top .lbl{display:none}.top button{width:38px;padding:0;justify-content:center}.hint{display:none}}
+</style>
+<div class="app">
+<header class="top">
+<div class="brand"><span class="logo"><svg class="i" aria-hidden="true"><use href="#i-cal"/></svg></span>Cal assistant</div>
+<div class="acct"><span class="dot" aria-hidden="true"></span><span id="acct">gokul</span></div>
+<button type="button" class="rbtn" id="railBtn" aria-label="Upcoming" aria-expanded="false" aria-controls="rail"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg><span class="lbl">Upcoming</span></button>
+<button type="button" id="newChat" aria-label="New chat"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span class="lbl">New chat</span></button>
+</header>
+<div class="proto"><span>Prototype: scripted replies and sample meetings, not connected to cal.com.</span><span id="clock"></span><button type="button" id="reset">Reset demo</button></div>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,1fr) 280px;min-height:0;position:relative}
+.chat{display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0}
+.log{overflow-y:auto;padding:28px 0 8px}
+.log>*{max-width:760px;margin-inline:auto;padding-inline:20px}
+.empty{padding-top:7vh;padding-bottom:16px}
+.empty h1{font-size:36px;line-height:1.08;font-weight:600;letter-spacing:-0.02em;margin:0 0 12px}
+.empty p{color:var(--mute);margin:0 0 22px;max-width:54ch;font-size:16px}
+.msg{margin-bottom:20px;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.msg.user{align-items:flex-end}
+.bubble{background:var(--soft);padding:9px 14px;border-radius:16px 16px 4px 16px;max-width:80%;white-space:pre-wrap;overflow-wrap:anywhere}
+.text{max-width:64ch}
+.trace{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mute)}
+.trace li{display:flex;align-items:center;gap:6px}
+.trace .i{width:14px;height:14px;color:var(--ok)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border-radius:999px;font-size:14px;padding:0 14px}
+.chip.on{background:var(--accbg);color:var(--acc);border-color:var(--acc)}
+.card{border:1px solid var(--line);border-radius:12px;padding:14px 16px;width:100%;max-width:540px}
+.card h3{margin:0 0 8px;font-size:15px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.row{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;padding:7px 0;border-top:1px solid var(--line);font-size:14px}
+.row b{font-weight:400;color:var(--mute)}
+.row s{color:var(--mute)}
+.acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.pri:hover{background:light-dark(#3a3a3a,#cfcfcb)}
+.danger{background:var(--badfill);color:#fff;border-color:var(--badfill)}
+.danger:hover{background:light-dark(#a52a1a,#c23d33)}
+.badge{font-size:12px;font-weight:500;padding:2px 8px;border-radius:6px;white-space:nowrap}
+.badge.ok{background:var(--okbg);color:var(--ok)}
+.badge.bad{background:var(--badbg);color:var(--bad)}
+.badge.mute{background:var(--soft);color:var(--mute)}
+.ag{border:1px solid var(--line);border-radius:12px;padding:2px 16px 4px;width:100%;max-width:560px}
+.ag h4{margin:10px 0 0;font-size:13px;font-weight:500;color:var(--mute)}
+.ar{display:grid;grid-template-columns:72px minmax(0,1fr);gap:4px 12px;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:14px;position:relative}
+.ag h4+.ar{border-top:0}
+.ar small,.ri small{display:block;color:var(--mute);font-size:13px}
+.x{display:flex;gap:6px;opacity:0;pointer-events:none;transition:opacity .15s;position:absolute;right:0;top:50%;transform:translateY(-50%);background:var(--bg);padding-left:10px}
+.ri .x{background:var(--side)}
+.ar:hover .x,.ar:focus-within .x,.ri:hover .x,.ri:focus-within .x{opacity:1;pointer-events:auto}
+.x button{min-height:30px;font-size:13px;padding:0 10px;background:inherit}
+.x button:hover{background:var(--soft)}
+@media(hover:none){.x{opacity:1;pointer-events:auto;position:static;transform:none;padding:4px 0 0;background:none}.ar .x{grid-column:2}}
+.composer{padding:8px 20px 14px;max-width:800px;width:100%;margin-inline:auto}
+.box{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--line);border-radius:14px;padding:8px 8px 8px 14px;background:var(--bg)}
+.box:focus-within{border-color:var(--acc);box-shadow:0 0 0 3px var(--accbg)}
+textarea{flex:1;border:0;outline:0;resize:none;background:transparent;font-size:16px;line-height:1.5;padding:6px 0;max-height:168px}
+textarea:focus-visible{outline:none}
+textarea::placeholder{color:var(--mute)}
+.send{width:38px;height:38px;min-height:38px;padding:0;justify-content:center;border-radius:10px;background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.send:hover{background:light-dark(#3a3a3a,#cfcfcb)}
+.hint{font-size:13px;color:var(--mute);margin-top:6px;padding-left:4px}
+.rail{border-left:1px solid var(--line);background:var(--side);overflow-y:auto;padding:16px}
+.rh{display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:15px}
+.rail h4{font-size:13px;font-weight:500;color:var(--mute);margin:18px 0 2px}
+.ri{position:relative;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.rail h4+.ri{border-top:0}
+.rt{display:block;font-weight:500}
+.ri .x button{width:30px;padding:0;justify-content:center}
+.ri.new{animation:flash 2s ease-out}
+@keyframes flash{from{background:var(--accbg)}to{background:transparent}}
+.none{color:var(--mute);font-size:14px}
+.rclose{display:none;width:32px;min-height:32px;padding:0;justify-content:center;border:0}
+@media(max-width:900px){.main{grid-template-columns:minmax(0,1fr) 248px}}
+@media(max-width:680px){.main{grid-template-columns:minmax(0,1fr)}.rail{display:none;position:absolute;inset:0 0 0 auto;width:min(320px,88vw);z-index:5}.rail.open{display:block}.rclose{display:inline-flex}.empty h1{font-size:30px}}
+</style>
+<main class="main">
+<section class="chat" aria-label="Conversation">
+<div class="log" id="log" aria-live="polite">
+<div class="empty" id="empty">
+<h1>What should I set up?</h1>
+<p>Ask in plain words. I check your cal.com availability before offering times, and nothing is booked, moved or cancelled until you confirm.</p>
+<div id="starters"></div>
+</div>
+</div>
+<form class="composer" id="composer">
+<div class="box">
+<textarea id="input" rows="1" placeholder="Book, move or cancel a meeting…" aria-label="Message"></textarea>
+<button type="submit" class="send" id="send" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+</div>
+<div class="hint">Enter to send · Shift+Enter for a new line · Ctrl+K to focus</div>
+</form>
+</section>
+<aside class="rail" id="rail" aria-label="Upcoming meetings">
+<div class="rh">Upcoming<button type="button" class="rclose" id="railClose" aria-label="Close upcoming"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+<div id="railList"></div>
+</aside>
+</main>
+</div>
+
+<script>
+{
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+const pad = n => String(n).padStart(2, '0');
+const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const NUM = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
+const numWord = n => NUM[n] || String(n);
+const TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; } })();
+
+const DAYMS = 864e5;
+const sod = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const at = (day, min) => { const x = sod(day); x.setMinutes(min); return x; };
+const minsOf = d => d.getHours() * 60 + d.getMinutes();
+const sameDay = (a, b) => sod(a).getTime() === sod(b).getTime();
+const isWeekend = d => d.getDay() === 0 || d.getDay() === 6;
+const dur = b => Math.round((b.end - b.start) / 60000);
+
+function demoClock() {
+  const d = new Date(); d.setHours(10, 0, 0, 0);
+  while ([5, 6, 0].includes(d.getDay())) d.setDate(d.getDate() + 1);
+  return d;
+}
+const NOW = demoClock();
+const TODAY = sod(NOW);
+const WORK = [9 * 60, 18 * 60];
+
+const WDN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const hm = m => { const h = Math.floor(m / 60) % 24; return { h: h % 12 || 12, mm: m % 60, ap: h < 12 ? 'AM' : 'PM' }; };
+const clockPart = (t, short) => `${t.h}${short && !t.mm ? '' : ':' + pad(t.mm)}`;
+const fmtMin = (m, short) => { const t = hm(m); return `${clockPart(t, short)} ${t.ap}`; };
+const fmtTime = d => fmtMin(minsOf(d));
+const fmtSpan = (a, b, short) => { const x = hm(a), y = hm(b); return x.ap === y.ap ? `${clockPart(x, short)}–${fmtMin(b, short)}` : `${fmtMin(a, short)}–${fmtMin(b, short)}`; };
+const fmtRange = (s, e) => fmtSpan(minsOf(s), minsOf(e));
+const fmtDate = d => `${WDN[d.getDay()].slice(0, 3)}, ${MON[d.getMonth()]} ${d.getDate()}`;
+const shortDate = d => `${MON[d.getMonth()]} ${d.getDate()}`;
+const offset = d => Math.round((sod(d) - TODAY) / DAYMS);
+const dayWord = d => { const n = offset(d); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n > 1 && n < 7 ? WDN[d.getDay()] : n >= 7 && n < 14 ? `next ${WDN[d.getDay()]}` : fmtDate(d); };
+const dayLabel = d => cap(dayWord(d));
+const dayChip = d => [dayLabel(d), offset(d) === 1 ? 'tomorrow' : `${WDN[d.getDay()]} ${shortDate(d)}`];
+const tzShort = d => { try { return new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(d).find(p => p.type === 'timeZoneName').value; } catch (e) { return ''; } };
+const first = who => String(who).split(/[\s(]/)[0];
+
+const TYPES = [{ title: '15 min meeting', len: 15 }, { title: '30 min meeting', len: 30 }, { title: '60 min meeting', len: 60 }];
+let seq = 0, bookings = [];
+const mk = (day, m, len, title, who, email) => ({ uid: 'b' + (++seq), title, who, email, type: `${len} min meeting`, start: at(day, m), end: at(day, m + len), status: 'accepted' });
+function seed() {
+  const t1 = addDays(TODAY, 1), t2 = addDays(TODAY, 2);
+  const thu = addDays(TODAY, ((4 - TODAY.getDay() + 7) % 7) || 7);
+  bookings = [
+    mk(TODAY, 690, 30, 'Weekly 1:1', 'Sam Ortiz', 'sam@yourco.com'),
+    mk(TODAY, 900, 30, 'Sync with Marco', 'Marco Silva', 'marco@northwind.io'),
+    mk(TODAY, 960, 30, 'Hiring debrief', 'Ana Ruiz', 'ana@yourco.com'),
+    mk(t1, 570, 15, 'Team standup', 'Team', 'team@yourco.com'),
+    mk(t1, 780, 30, 'Investor catch-up', 'Dana Lee', 'dana@lumen.vc'),
+    mk(t1, 960, 30, 'Product demo', 'Jordan Blake (Acme)', 'jordan@acme.com'),
+  ];
+  if (!isWeekend(t2) && offset(thu) !== 2) bookings.push(mk(t2, 840, 30, 'Customer call', 'Lena Park (Fieldstone)', 'lena@fieldstone.co'));
+  if (offset(thu) > 1) bookings.push(mk(thu, 750, 60, 'Lunch with Alex', 'Alex Chen', 'alex@foundry.vc'));
+}
+
+const live = () => bookings.filter(b => b.status === 'accepted');
+const overlaps = (s, e, ignore) => live().some(b => b.uid !== ignore && b.start < e && b.end > s);
+function whyBusy(s, e, ignore) {
+  if (s <= NOW) return 'has already passed';
+  if (isWeekend(s)) return 'is on a weekend, outside your working hours';
+  if (!sameDay(s, e) || minsOf(s) < WORK[0] || minsOf(e) > WORK[1]) return 'is outside your working hours (9 AM–6 PM)';
+  if (overlaps(s, e, ignore)) return 'is taken';
+  return '';
+}
+function slotsFor(day, from, to, len, ignore) {
+  const out = [];
+  for (let m = Math.ceil(Math.max(from, WORK[0]) / 30) * 30; m + len <= Math.min(to, WORK[1]); m += 30) {
+    const s = at(day, m);
+    if (!whyBusy(s, at(day, m + len), ignore)) out.push(s);
+  }
+  return out;
+}
+const nearest = (day, m, len, ignore) => slotsFor(day, WORK[0], WORK[1], len, ignore)
+  .sort((a, b) => Math.abs(minsOf(a) - m) - Math.abs(minsOf(b) - m)).slice(0, 4).sort((a, b) => a - b);
+function openDays(n, len, from) {
+  const out = [];
+  for (let i = 0; out.length < n && i < 21; i++) { const d = addDays(from, i); if (!isWeekend(d) && slotsFor(d, WORK[0], WORK[1], len).length) out.push(d); }
+  return out;
+}
+
+const DAYWORD = /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thu|thurs?|fri|sat|sun|today|tomorrow|jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)$/i;
+const WD_RE = /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)\b/;
+const MON_RE = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/;
+const EMAIL_RE = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
+function parseDay(t) {
+  if (/\b(today|tonight|this (morning|afternoon|evening))\b/.test(t)) return TODAY;
+  if (/\b(tomorrow|tmrw|tmr)\b/.test(t)) return addDays(TODAY, 1);
+  let m = t.match(MON_RE);
+  if (m) { const d = new Date(TODAY.getFullYear(), MON.findIndex(x => x.toLowerCase() === m[1]), +m[2]); if (d < TODAY) d.setFullYear(d.getFullYear() + 1); return d; }
+  m = t.match(/(?:^|\s)(\d{1,2})\/(\d{1,2})\b/);
+  if (m) { const d = new Date(TODAY.getFullYear(), +m[1] - 1, +m[2]); if (!isNaN(d)) { if (d < TODAY) d.setFullYear(d.getFullYear() + 1); return d; } }
+  m = t.match(WD_RE);
+  if (m) { const idx = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(m[1].slice(0, 3)); return addDays(TODAY, ((idx - TODAY.getDay() + 7) % 7) || 7); }
+  return null;
+}
+function parseTimes(t) {
+  const out = [];
+  const noon = t.search(/\b(noon|midday)\b/);
+  if (noon >= 0) out.push({ min: 720, i: noon });
+  const re = /(^|[^\d:\/@\w])(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?![\d\/:])/g;
+  let m;
+  while ((m = re.exec(t))) {
+    const i = m.index + m[1].length;
+    let h = +m[2]; const mm = m[3] ? +m[3] : 0, ap = m[4] ? m[4][0] : '';
+    const after = t.slice(re.lastIndex, re.lastIndex + 14), before = t.slice(Math.max(0, i - 14), i);
+    if (/^\s*-?\s*(min|minute|hour|hr|h\b|day|week|person|people|st\b|nd\b|rd\b|th\b)/.test(after)) continue;
+    if (/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*$/.test(before)) continue;
+    if (!m[3] && !ap && !/(\bat|\bto|@|\bmy|\bthe|\baround|\bby|\buntil|\bfrom|\bbefore|\bafter|\bis)\s*$/.test(before) && t.trim() !== m[2]) continue;
+    if (h > 23 || mm > 59 || (ap && h > 12)) continue;
+    if (ap === 'p' && h < 12) h += 12;
+    else if (ap === 'a' && h === 12) h = 0;
+    else if (!ap && h >= 1 && h <= 7) h += 12;
+    out.push({ min: h * 60 + mm, i });
+  }
+  return out.sort((a, b) => a.i - b.i);
+}
+function parseLen(t) {
+  const m = t.match(/(\d{1,3})\s*-?\s*(?:min|mins|minute|minutes)\b/);
+  if (m) return +m[1];
+  if (/\bhalf[- ]an?[- ]hour\b|\bhalf[- ]hour\b/.test(t)) return 30;
+  if (/\b(?:an|one|1)[- ]?(?:hour|hr)\b/.test(t)) return 60;
+  return null;
+}
+function parseWindow(t) {
+  if (/\bmorning\b/.test(t)) return [WORK[0], 720, 'morning'];
+  if (/\bafternoon\b/.test(t)) return [720, 1020, 'afternoon'];
+  if (/\b(evening|tonight)\b/.test(t)) return [1020, 1260, 'evening'];
+  return null;
+}
+function parseDelta(t) {
+  const m = t.match(/\b(?:by\s+)?(half an?|an?|one|\d+)\s*(hours?|hrs?|minutes?|mins?)\b(?:\s+(later|earlier|back|forward|ahead))?/);
+  if (!m) return null;
+  const dir = m[3] || (t.match(/\b(later|earlier|back|forward|ahead|push)\b/) || [])[1];
+  if (!dir) return null;
+  const n = /^half/.test(m[1]) ? 0.5 : /^(an?|one)$/.test(m[1]) ? 1 : +m[1];
+  const mins = /^h/.test(m[2]) ? n * 60 : n;
+  return /earlier|forward|ahead/.test(dir) ? -mins : mins;
+}
+const NAME_RE = /^[A-Za-z][\w'’.-]*(?:\s+[A-Za-z][\w'’.-]*){0,3}$/;
+const NOT_NAME = /\b(book|send|invite|with|for|the|a|an|to|it|is|at|on|and|email|mail|her|his|their|them|my|me|meeting|call|intro|today|tomorrow|morning|afternoon|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday|from|hi|hello|thanks|please|time|works|yes|no|ok|okay|different|another|make|min|minutes|change|person)\b/i;
+const titleCase = s => s.replace(/(^|\s)([a-z])/g, (m, a, b) => a + b.toUpperCase());
+function parseName(orig, email) {
+  const m = orig.match(/\b(?:name(?:'s| is)|called|[Ww]ith)\s+([A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,3})/);
+  if (m) { const w = m[1].split(/\s+/), cut = w.findIndex(x => DAYWORD.test(x)), n = (cut < 0 ? w : w.slice(0, cut)).join(' '); if (n) return n; }
+  if (email) {
+    const seg = orig.slice(0, orig.indexOf(email)).split(/[,;\n<(]/)
+      .map(s => s.replace(/^\s*(from|to|cc)\s*:\s*/i, '').replace(/["“”]/g, '').trim()).filter(Boolean).pop();
+    if (seg && NAME_RE.test(seg) && !NOT_NAME.test(seg)) return titleCase(seg);
+  }
+  return null;
+}
+function nameOnly(orig) {
+  const s = orig.trim().replace(/[.!]$/, '');
+  return NAME_RE.test(s) && !NOT_NAME.test(s) && !DAYWORD.test(s) && !/\d/.test(s) ? titleCase(s) : null;
+}
+const PURPOSES = [[/\bintro(duction)?\b/, 'Intro call'], [/\binterview\b/, 'Interview'], [/\bdemo\b/, 'Demo'], [/\bsync\b/, 'Sync'], [/\bcatch[- ]?up\b/, 'Catch-up'], [/\b(1:1|one[- ]on[- ]one)\b/, '1:1'], [/\bonboarding\b/, 'Onboarding'], [/\bpitch\b/, 'Pitch'], [/\bcoffee\b/, 'Coffee chat']];
+const parsePurpose = t => (PURPOSES.find(([re]) => re.test(t)) || [])[1] || null;
+const STOP = new Set('move moving reschedule push shift bump postpone cancel call calls off scrap the my a an it that this one ones meeting meetings event booking with on at for and from of in please can you could would i me our we later earlier back forward by hour hours min mins minutes am pm morning afternoon evening week next instead today tomorrow they asked want need just thing there'.split(' '));
+const refWords = s => (s.match(/[a-z][a-z@.'-]*/g) || []).filter(w => w.length > 2 && !STOP.has(w) && !DAYWORD.test(w));
+const hasRef = s => !!(parseTimes(s).length || parseDay(s) || refWords(s).length);
+function findBookings(q) {
+  const day = parseDay(q), times = parseTimes(q), words = refWords(q);
+  let c = live().filter(b => b.end > NOW);
+  if (day) c = c.filter(b => sameDay(b.start, day));
+  if (times.length) {
+    c = c.filter(b => minsOf(b.start) === times[0].min);
+    if (!day && c.length > 1) { const td = c.filter(b => sameDay(b.start, NOW)); if (td.length) c = td; }
+  }
+  if (words.length) {
+    const hay = b => `${b.title} ${b.who} ${b.email}`.toLowerCase();
+    const sc = c.map(b => [b, words.filter(w => hay(b).includes(w)).length]);
+    const best = Math.max(0, ...sc.map(x => x[1]));
+    if (best) c = sc.filter(x => x[1] === best).map(x => x[0]);
+    else if (!day && !times.length) c = [];
+  }
+  return c.sort((a, b) => a.start - b.start);
+}
+function splitReason(orig) {
+  let m = orig.match(/^(.*?)\s*\b(?:because|since)\b\s*(.+)$/i);
+  if (m) return [m[1], cap(m[2].replace(/[.!]+$/, ''))];
+  m = orig.match(/^(.*?)\s*[,;—–]\s*(.+)$/);
+  if (m && !/^(on\s+)?(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d)/i.test(m[2])) return [m[1], cap(m[2].replace(/[.!]+$/, ''))];
+  return [orig, ''];
+}
+const refText = q => { const tm = parseTimes(q); return tm.length ? `your ${fmtMin(tm[0].min)}` : 'the meeting'; };
+
+const log = $('#log'), input = $('#input'), sendBtn = $('#send'), rail = $('#rail');
+let draft = null, pending = null, busy = false, flashUid = null;
+const SAMPLE_THREAD = 'From: Priya Raman <priya@raman.dev>\nHi! Thanks for reaching out. Could we find 30 minutes Thursday afternoon to talk about the founding engineer role?';
+const STARTERS = [
+  ["What's on my calendar tomorrow?"],
+  ['Book a 30-min intro with a candidate Thursday afternoon'],
+  ['Move my 3pm to later today'],
+  ['Cancel the Acme demo, they asked to push to January'],
+  ['Paste an email thread', SAMPLE_THREAD, true],
+];
+
+function setBusy(b) { busy = b; sendBtn.innerHTML = b ? '<span class="spin" aria-hidden="true"></span>' : icon('up'); sendBtn.setAttribute('aria-label', b ? 'Working' : 'Send'); }
+const scrollDown = () => requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
+function addUser(text) {
+  $('#empty').hidden = true;
+  const el = document.createElement('div'); el.className = 'msg user';
+  const b = document.createElement('div'); b.className = 'bubble'; b.textContent = text;
+  el.append(b); log.append(el); scrollDown();
+}
+function bot() { const el = document.createElement('div'); el.className = 'msg bot'; log.append(el); scrollDown(); return el; }
+function say(el, html) { const d = document.createElement('div'); d.className = 'text'; d.innerHTML = html; el.append(d); scrollDown(); }
+async function trace(el, steps) {
+  let ul = $('.trace', el);
+  if (!ul) { ul = document.createElement('ul'); ul.className = 'trace'; el.prepend(ul); }
+  for (const [run, done] of steps) {
+    const li = document.createElement('li'); li.innerHTML = '<span class="spin" aria-hidden="true"></span>'; li.append(run + '…');
+    ul.append(li); scrollDown();
+    await sleep(380 + Math.random() * 280);
+    li.innerHTML = icon('check'); li.append(done);
+  }
+}
+function chips(el, items) {
+  const w = document.createElement('div'); w.className = 'chips';
+  for (const it of items) {
+    const [label, text = label, fill] = it;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.textContent = label;
+    b.addEventListener('click', () => {
+      if (busy) return;
+      if (fill) { input.value = text; autosize(); input.focus(); return; }
+      w.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === b));
+      send(text);
+    });
+    w.append(b);
+  }
+  el.append(w); scrollDown();
+}
+
+function cardHTML(p, state) {
+  const { kind, d } = p, tz = tzShort(d.start || d.b.start);
+  let title, badge = null, rows, acts;
+  if (kind === 'book') {
+    title = state === 'done' ? `${d.title} · ${d.name}` : 'Book this meeting?';
+    rows = [['When', `${fmtDate(d.start)} · ${fmtRange(d.start, d.end)} ${tz}`], ['With', `${d.name} · ${d.email}`], ['Type', `${d.type} · Cal Video`]];
+    if (d.note) rows.push(['Note', d.note]);
+    if (state === 'done') { badge = ['ok', 'Booked']; rows.push(['Invite', `Sent to ${d.email}`]); }
+    acts = ['Book it', 'Change something', 'pri', 'Booking'];
+  } else if (kind === 'move') {
+    title = state === 'done' ? d.b.title : 'Move this meeting?';
+    rows = [['What', `${d.b.title} · ${d.b.who}`], ['From', `${dayLabel(d.b.start)} · ${fmtRange(d.b.start, d.b.end)}`, state === 'done'], ['To', `${dayLabel(d.start)} · ${fmtRange(d.start, d.end)} ${tz}`]];
+    if (state === 'done') badge = ['ok', 'Rescheduled'];
+    acts = ['Move it', 'Keep current time', 'pri', 'Moving'];
+  } else {
+    title = state === 'done' ? d.b.title : 'Cancel this meeting?';
+    rows = [['What', `${d.b.title} · ${d.b.who}`], ['When', `${dayLabel(d.b.start)} · ${fmtRange(d.b.start, d.b.end)} ${tz}`, state === 'done']];
+    if (d.reason) rows.push(['Reason', d.reason]);
+    if (state === 'done') badge = ['bad', 'Cancelled'];
+    acts = ['Cancel meeting', 'Keep it', 'danger', 'Cancelling'];
+  }
+  if (state === 'dismissed') badge = ['mute', kind === 'book' ? 'Not booked' : 'No change'];
+  if (state === 'replaced') badge = ['mute', 'Replaced by a newer request'];
+  if (state === 'failed') badge = ['bad', 'Not done'];
+  const [yes, no, cls, ing] = acts;
+  return `<h3><span>${esc(title)}</span>${badge ? `<span class="badge ${badge[0]}">${esc(badge[1])}</span>` : ''}</h3>`
+    + rows.map(([k, v, strike]) => `<div class="row"><b>${k}</b><span>${strike ? `<s>${esc(v)}</s>` : esc(v)}</span></div>`).join('')
+    + (state === 'ask' ? `<div class="acts"><button type="button" class="${cls}" data-act="yes">${yes}</button><button type="button" data-act="no">${no}</button></div>` : '')
+    + (state === 'working' ? `<div class="acts"><button type="button" class="${cls}" disabled><span class="spin" aria-hidden="true"></span>${ing}…</button></div>` : '');
+}
+function propose(el, kind, d) {
+  if (pending) pending.card.innerHTML = cardHTML(pending, 'replaced');
+  const card = document.createElement('div'); card.className = 'card';
+  const p = { kind, d, card };
+  pending = p;
+  card.innerHTML = cardHTML(p, 'ask');
+  card.addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]');
+    if (!b || busy || pending !== p) return;
+    setBusy(true); await act(b.dataset.act === 'yes'); setBusy(false);
+  });
+  el.append(card); scrollDown();
+}
+async function act(yes) {
+  const p = pending; if (!p) return;
+  pending = null;
+  const d = p.d;
+  if (!yes) {
+    p.card.innerHTML = cardHTML(p, 'dismissed');
+    const el = bot();
+    if (p.kind === 'book') { say(el, "No problem, nothing's booked. What should change?"); chips(el, [['A different time'], ['A different person'], ['Make it 15 min'], ['Make it 60 min']]); }
+    else { draft = null; say(el, p.kind === 'move' ? 'Kept at the current time.' : 'Kept. Nothing was cancelled.'); }
+    return;
+  }
+  p.card.innerHTML = cardHTML(p, 'working'); scrollDown();
+  await sleep(900);
+  const gone = p.kind !== 'book' && d.b.status !== 'accepted';
+  const why = gone ? '' : p.kind === 'cancel' ? '' : whyBusy(d.start, d.end, p.kind === 'move' ? d.b.uid : null);
+  if (gone || why) {
+    p.card.innerHTML = cardHTML(p, 'failed');
+    const el = bot();
+    if (gone) { draft = null; say(el, 'That meeting already changed, so I left it alone.'); return; }
+    say(el, `${fmtTime(d.start)} ${esc(dayWord(d.start))} ${why} now, so nothing changed. Closest openings:`);
+    if (draft) draft.day = sod(d.start);
+    chips(el, nearest(sod(d.start), minsOf(d.start), dur(d), p.kind === 'move' ? d.b.uid : null).map(s => [fmtTime(s)]));
+    return;
+  }
+  let text;
+  if (p.kind === 'book') {
+    const nb = { uid: 'b' + (++seq), title: d.title, who: d.name, email: d.email, type: d.type, start: d.start, end: d.end, status: 'accepted' };
+    bookings.push(nb); flashUid = nb.uid;
+    text = `Booked. ${esc(first(d.name))} gets an invite with a Cal Video link.`;
+  } else if (p.kind === 'move') {
+    d.b.status = 'rescheduled';
+    const nb = { ...d.b, uid: 'b' + (++seq), start: d.start, end: d.end, status: 'accepted', from: d.b.uid };
+    bookings.push(nb); flashUid = nb.uid;
+    text = `Done. ${esc(first(d.b.who))} gets an updated invite.`;
+  } else {
+    d.b.status = 'cancelled';
+    text = `Cancelled. ${esc(first(d.b.who))} gets a cancellation email${d.reason ? ' with your reason' : ''}.`;
+  }
+  draft = null;
+  p.card.innerHTML = cardHTML(p, 'done');
+  renderRail();
+  say(bot(), text);
+}
+
+function intentOf(t) {
+  if (/^(hi|hello|hey|yo|good (morning|afternoon|evening))\b/.test(t) && t.length < 30) return 'greet';
+  if (/^(thanks|thank you|thx|ty|cheers)\b/.test(t)) return 'thanks';
+  if (/^(help|\?)$|what can you do|how does this work/.test(t)) return 'help';
+  if (/\b(cancel|call off|scrap)\b/.test(t)) return 'cancel';
+  if (/\b(move|reschedule|push|shift|bump|postpone)\b/.test(t)) return 'move';
+  if (/\b(am i free|when am i free|free slots?|availability|open slots?|when can i)\b/.test(t)) return 'free';
+  if (/(what'?s on|what is on|what do i have|do i have|\bmy (calendar|schedule|day|week|agenda|meetings)\b|\bagenda\b|show (me )?(my )?(meetings|calendar|schedule|bookings)|\bupcoming\b|any meetings|list (my )?(meetings|bookings))/.test(t)) return 'view';
+  if (/\b(book|schedule|set up|arrange|add|put)\b/.test(t)) return 'book';
+  return null;
+}
+async function handle(orig) {
+  const t = orig.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  if (pending) {
+    const verb = { book: 'book', move: 'move|reschedule', cancel: 'cancel' }[pending.kind];
+    if (new RegExp(`^(y|yes|yep|yeah|sure|ok|okay|confirm(ed)?|do it|go ahead|go for it|please do|sounds good|perfect|great|(${verb}) it)\\b`).test(t)) return act(true);
+    if (/^(no|nope|nah|keep( it)?|don'?t|never ?mind|stop|wait|hold on|not now)\b/.test(t) || (pending.kind !== 'cancel' && /^cancel( it| that)?$/.test(t))) return act(false);
+  }
+  let intent = intentOf(t);
+  if (!intent && !draft && EMAIL_RE.test(orig) && (parseDay(t) || parseWindow(t) || /\b(meet|chat|call|catch up|time|slot)\b/.test(t))) intent = 'book';
+  if (intent === 'greet') { const el = bot(); say(el, 'Hi. What should I set up?'); return chips(el, STARTERS.slice(0, 4)); }
+  if (intent === 'thanks') return say(bot(), 'Anytime.');
+  if (intent === 'help') { const el = bot(); say(el, 'I book, show, move and cancel meetings on your cal.com calendar. I check availability before offering times, and nothing changes until you confirm. Try:'); return chips(el, STARTERS); }
+  if (intent === 'view') return view(t);
+  if (intent === 'free') return free(t);
+  if (intent === 'cancel') return cancelFlow(t, orig, true);
+  if (intent === 'move') return moveFlow(t, true);
+  if (intent === 'book') return bookFlow(t, orig, true);
+  if (draft && draft.kind === 'book') return bookFlow(t, orig, false);
+  if (draft && draft.kind === 'move') return moveFlow(t, false);
+  if (draft && draft.kind === 'cancel') return cancelFlow(t, orig, false);
+  const el = bot();
+  say(el, "I didn't catch that. This prototype follows four flows: booking, viewing, moving and cancelling. Try one of these:");
+  chips(el, STARTERS.slice(0, 4));
+}
+
+const whose = d => d.cand ? "the candidate's" : 'their';
+function need(d) {
+  const what = !d.name && !d.email ? 'name and email' : !d.email ? 'email' : !d.name ? 'name' : '';
+  return what ? `, and send me ${whose(d)} ${what}` : '';
+}
+async function bookFlow(t, orig, fresh) {
+  const em = (orig.match(EMAIL_RE) || [])[0] || null;
+  const nm = parseName(orig, em);
+  if (fresh && draft && draft.kind === 'book' && !/\b(another|new|also|second)\b/.test(t) && (!nm || nm === draft.name) && (!em || em === draft.email)) fresh = false;
+  if (fresh || !draft || draft.kind !== 'book') draft = { kind: 'book', type: null, day: null, win: null, time: null, name: null, email: null, note: null, title: null, typed: false, asked: false, cand: false };
+  const d = draft;
+  let got = false;
+  if (/\b(different|another|other|new|change( the)?) (time|slot)\b/.test(t)) { d.time = null; got = true; }
+  if (/\b(different|another|other|change( the)?) (person|attendee|email|name|candidate)\b|\bsomeone else\b/.test(t)) { d.name = null; d.email = null; got = true; }
+  if (/\b(different|another|other|change( the)?) day\b/.test(t)) { d.day = null; d.time = null; got = true; }
+  const len = parseLen(t), lenType = len ? TYPES.find(x => x.len === len) : null;
+  if (lenType) d.type = lenType;
+  const times = parseTimes(t), day = parseDay(t), win = parseWindow(t);
+  const dayChanged = day && (!d.day || !sameDay(day, d.day));
+  if (dayChanged) { if (d.day && !times.length) d.time = null; d.day = day; }
+  if (win && (!d.win || d.win[2] !== win[2])) { d.win = win; if (!times.length && !dayChanged) d.time = null; }
+  if (times.length) d.time = times[times.length - 1].min;
+  if (em) d.email = em;
+  const name = nm || (d.asked && !d.name ? nameOnly(orig) : null);
+  if (name) d.name = name;
+  const purpose = parsePurpose(t), cand = /\bcandidate\b/.test(t);
+  if (purpose) d.title = purpose;
+  if (cand) d.cand = true;
+  if (purpose || cand) d.note = `${d.title || 'Call'}${d.cand ? ' with a candidate' : ''}`;
+  got = got || !!(len || times.length || day || win || em || name || purpose || cand);
+  if (len && !lenType) { const el = bot(); say(el, `You don't have a ${len} min event type. Pick one of yours:`); return chips(el, TYPES.map(x => [cap(x.title), `Make it ${x.len} min`])); }
+  if (!d.type) d.type = TYPES[1];
+  if (!fresh && !got) {
+    const ask = !d.day ? 'Which day works?' : d.time == null ? 'Pick one of the times above, or type another.' : `What's ${whose(d)} ${!d.name && !d.email ? 'name and email' : !d.name ? 'name' : 'email'}?`;
+    return say(bot(), `I didn't catch that. ${ask}`);
+  }
+
+  const el = bot(), steps = [];
+  if (!d.typed) { steps.push(['Looking up your event types', `Event type: ${d.type.title}`]); d.typed = true; }
+  if (!d.day || isWeekend(d.day)) {
+    if (steps.length) await trace(el, steps);
+    const wk = d.day && isWeekend(d.day);
+    say(el, wk ? `${esc(dayLabel(d.day))} is a weekend, outside your working hours. Which weekday works?` : `Which day works for the ${esc(d.type.title)}?`);
+    d.day = null; d.time = wk ? null : d.time;
+    return chips(el, openDays(4, d.type.len, addDays(TODAY, 1)).map(dayChip));
+  }
+  if (d.time == null) {
+    const [from, to, label] = d.win || [WORK[0], WORK[1], ''];
+    const lo = Math.max(from, WORK[0]), hi = Math.min(to, WORK[1]);
+    const span = `${fmtDate(d.day)}${hi > lo ? ', ' + fmtSpan(lo, hi, true) : ''}`;
+    steps.push([`Checking ${span}`, `Checked ${span}`]);
+    await trace(el, steps);
+    const slots = slotsFor(d.day, from, to, d.type.len).slice(0, 12);
+    const when = `${cap(dayWord(d.day))}${label ? ' ' + label : ''}`;
+    if (!slots.length) {
+      say(el, `${esc(when)} has no openings${label === 'evening' ? ' (your hours end at 6 PM)' : ''}. Other days with time:`);
+      d.day = null; d.win = null;
+      return chips(el, openDays(3, d.type.len, addDays(TODAY, 1)).map(dayChip));
+    }
+    const opener = slots.length >= 6 ? `${when} is mostly open.` : `${when} has ${numWord(slots.length).toLowerCase()} opening${slots.length > 1 ? 's' : ''}.`;
+    say(el, `${esc(opener)} Pick a time${need(d)}.`);
+    d.asked = true;
+    return chips(el, slots.map(s => [fmtTime(s)]));
+  }
+  const s = at(d.day, d.time), e = at(d.day, d.time + d.type.len), why = whyBusy(s, e);
+  steps.push([`Checking ${fmtTime(s)} ${dayWord(s)}`, why ? `${fmtTime(s)} is unavailable` : `${fmtTime(s)} is free`]);
+  await trace(el, steps);
+  if (why) {
+    const near = nearest(d.day, d.time, d.type.len);
+    d.time = null; d.asked = true;
+    if (!near.length) { say(el, `${fmtTime(s)} ${esc(dayWord(s))} ${why}, and nothing else is open that day. Another day?`); d.day = null; return chips(el, openDays(3, d.type.len, addDays(TODAY, 1)).map(dayChip)); }
+    say(el, `${fmtTime(s)} ${esc(dayWord(s))} ${why}. Closest openings${need(d)}:`);
+    return chips(el, near.map(x => [fmtTime(x)]));
+  }
+  if (!d.name || !d.email) {
+    d.asked = true;
+    const what = !d.name && !d.email ? 'name and email' : !d.name ? 'name' : 'email';
+    return say(el, `${fmtTime(s)} ${esc(dayWord(s))} works. What's ${whose(d)} ${what}?`);
+  }
+  propose(el, 'book', { start: s, end: e, name: d.name, email: d.email, type: d.type.title, note: d.note, title: d.title || d.type.title });
+}
+
+async function moveFlow(t, fresh) {
+  const sp = t.match(/^(.*?)\s+(?:to|until|till|into)\s+(.+)$/);
+  let src = sp ? sp[1] : t, dst = sp ? sp[2] : '';
+  if (fresh && !dst && parseDelta(t) != null) dst = t;
+  const cont = draft && draft.kind === 'move';
+  if (fresh && cont && draft.b && !hasRef(src.replace(/\b(move|reschedule|push|shift|bump|postpone)\b/g, ''))) fresh = false;
+  if (fresh || !cont) draft = { kind: 'move', b: null, day: null, dst: '' };
+  const d = draft, el = bot();
+  if (fresh) d.dst = dst;
+  else if (d.b) d.dst = dst || t;
+  if (!d.b) {
+    const q = fresh ? src : t, found = findBookings(q), one = found.length === 1 ? found[0] : null;
+    await trace(el, [[`Finding ${refText(q)}`, one ? `Found ${fmtTime(one.start)} · ${one.title}` : found.length ? `${numWord(found.length)} possible matches` : 'No match']]);
+    if (!one) return askWhich(el, found);
+    d.b = one;
+  }
+  const b = d.b, len = dur(b), q = d.dst;
+  if (b.status !== 'accepted') { draft = null; return say(el, 'That meeting already changed. Ask again with the new time?'); }
+  if (!q) {
+    say(el, `When should ${esc(b.title)} (${esc(dayWord(b.start))} at ${fmtTime(b.start)}) move to?`);
+    const opts = [];
+    if (sameDay(b.start, TODAY) && slotsFor(TODAY, minsOf(b.end), WORK[1], len, b.uid).length) opts.push(['Later today', 'later today']);
+    openDays(3, len, addDays(sod(b.start), 1)).forEach(x => opts.push(dayChip(x)));
+    return chips(el, opts);
+  }
+  const delta = parseDelta(q), times = parseTimes(q), day = parseDay(q), win = parseWindow(q), later = /\blater\b/.test(q);
+  let s = null;
+  if (delta != null) s = new Date(b.start.getTime() + delta * 60000);
+  else if (times.length) s = at(day || d.day || sod(b.start), times[times.length - 1].min);
+  if (s) {
+    const e = new Date(s.getTime() + len * 60000), why = whyBusy(s, e, b.uid);
+    d.dst = '';
+    await trace(el, [[`Checking ${fmtTime(s)} ${dayWord(s)}`, why ? `${fmtTime(s)} is unavailable` : `${fmtTime(s)} ${dayWord(s)} is free`]]);
+    if (s.getTime() === b.start.getTime()) return say(el, `That's already when it is. Pick another time?`);
+    if (why) {
+      d.day = sod(s);
+      const near = nearest(sod(s), minsOf(s), len, b.uid);
+      say(el, `${fmtTime(s)} ${esc(dayWord(s))} ${why}.${near.length ? ' Closest openings:' : ' Nothing else is open that day.'}`);
+      return chips(el, near.length ? near.map(x => [fmtTime(x)]) : openDays(3, len, addDays(TODAY, 1)).map(dayChip));
+    }
+    return propose(el, 'move', { b, start: s, end: e });
+  }
+  if (day || win || later) {
+    const dd = day || sod(b.start);
+    let [from, to] = win || WORK;
+    if (later && sameDay(dd, b.start)) from = Math.max(from, minsOf(b.end));
+    d.day = dd; d.dst = '';
+    const lo = Math.max(from, WORK[0]), hi = Math.min(to, WORK[1]);
+    const span = later && sameDay(dd, b.start) ? `${dayWord(dd)} after ${fmtMin(lo)}` : `${fmtDate(dd)}${win ? ', ' + fmtSpan(lo, hi, true) : ''}`;
+    await trace(el, [[`Checking ${span}`, `Checked ${span}`]]);
+    const slots = slotsFor(dd, from, to, len, b.uid).filter(x => x.getTime() !== b.start.getTime()).slice(0, 12);
+    if (!slots.length) { say(el, `Nothing's open ${esc(span)}. Other days:`); return chips(el, openDays(3, len, addDays(dd, 1)).map(dayChip)); }
+    say(el, `Your ${fmtTime(b.start)} with ${esc(first(b.who))} can move to any of these. Pick one.`);
+    return chips(el, slots.map(x => [fmtTime(x)]));
+  }
+  d.dst = '';
+  say(el, "I didn't catch the new time. When should it move to?");
+  chips(el, openDays(3, len, addDays(TODAY, 1)).map(dayChip));
+}
+
+async function cancelFlow(t, orig, fresh) {
+  if (fresh || !draft || draft.kind !== 'cancel') { const [src, reason] = splitReason(orig); draft = { kind: 'cancel', src: src.toLowerCase(), reason }; }
+  const d = draft, el = bot(), q = fresh ? d.src : t;
+  const found = findBookings(q), one = found.length === 1 ? found[0] : null;
+  await trace(el, [[`Finding ${refText(q)}`, one ? `Found ${dayLabel(one.start)} ${fmtTime(one.start)} · ${one.title}` : found.length ? `${numWord(found.length)} possible matches` : 'No match']]);
+  if (!one) return askWhich(el, found);
+  propose(el, 'cancel', { b: one, reason: d.reason });
+}
+
+function askWhich(el, found) {
+  const list = found.length ? found : live().filter(b => b.end > NOW).sort((a, b) => a.start - b.start);
+  if (!list.length) { draft = null; return say(el, "You don't have any upcoming meetings."); }
+  say(el, found.length ? 'Which one?' : "I couldn't find that meeting. Which one did you mean?");
+  chips(el, list.slice(0, 6).map(b => [`${b.title} · ${dayLabel(b.start)} ${fmtTime(b.start)}`, `${b.title} on ${shortDate(b.start)} at ${fmtTime(b.start)}`]));
+}
+
+function agendaHTML(list) {
+  let html = '', cur = null;
+  for (const b of list) {
+    const k = sod(b.start).getTime();
+    if (k !== cur) { cur = k; html += `<h4>${esc(offset(b.start) <= 1 ? `${dayLabel(b.start)} · ${fmtDate(b.start)}` : fmtDate(b.start))}</h4>`; }
+    html += `<div class="ar" data-uid="${b.uid}"><span>${fmtTime(b.start)}</span><span>${esc(b.title)}<small>${esc(b.who)} · ${dur(b)} min</small></span>`
+      + `<span class="x"><button type="button" data-do="move">Move</button><button type="button" data-do="cancel">Cancel</button></span></div>`;
+  }
+  return html;
+}
+async function view(t) {
+  const el = bot(), day = parseDay(t);
+  let from, to, label, single = false;
+  if (day) { from = day; to = addDays(day, 1); label = dayWord(day); single = true; }
+  else if (/\bnext week\b/.test(t)) { from = addDays(TODAY, ((8 - TODAY.getDay()) % 7) || 7); to = addDays(from, 7); label = 'next week'; }
+  else if (/\bweek\b/.test(t)) { from = TODAY; to = addDays(TODAY, ((8 - TODAY.getDay()) % 7) || 7); label = 'this week'; }
+  else { from = TODAY; to = addDays(TODAY, 7); label = 'in the next 7 days'; }
+  const rng = single ? fmtDate(from) : `${fmtDate(from)} to ${fmtDate(addDays(to, -1))}`;
+  await trace(el, [[`Checking ${rng}`, `Checked ${rng}`]]);
+  const list = live().filter(b => b.start >= from && b.start < to).sort((a, b) => a.start - b.start);
+  if (!list.length) {
+    const where = !single ? label : label === 'today' || label === 'tomorrow' ? label : `on ${label}`;
+    say(el, `Nothing on your calendar ${esc(where)}.${single && isWeekend(from) ? " It's a weekend." : ''}`);
+    if (single && !isWeekend(from)) chips(el, [[`Book a 30 min meeting ${label}`]]);
+    return;
+  }
+  const n = list.length;
+  if (single) {
+    const end = list.reduce((m, b) => b.end > m ? b.end : m, list[0].end);
+    const freeAfter = minsOf(end) <= WORK[1] - 30 ? `, and you're free after ${fmtTime(end)}` : '';
+    say(el, `${numWord(n)} meeting${n > 1 ? 's' : ''} ${esc(label === 'today' || label === 'tomorrow' ? label : 'on ' + label)}. ${n > 1 ? 'First' : "It's"} at ${fmtTime(list[0].start)}${freeAfter}.`);
+  } else {
+    const by = {};
+    list.forEach(b => { const k = sod(b.start).getTime(); by[k] = (by[k] || 0) + 1; });
+    const [bk, bn] = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
+    say(el, `${numWord(n)} meetings ${esc(label)}. Busiest day is ${WDN[new Date(+bk).getDay()]} with ${numWord(bn).toLowerCase()}.`);
+  }
+  const ag = document.createElement('div'); ag.className = 'ag'; ag.innerHTML = agendaHTML(list);
+  el.append(ag); scrollDown();
+}
+async function free(t) {
+  const el = bot(), day = parseDay(t) || TODAY, win = parseWindow(t), len = parseLen(t) || 30;
+  const [from, to, lab] = win || [WORK[0], WORK[1], ''];
+  const span = `${fmtDate(day)}, ${fmtSpan(Math.max(from, WORK[0]), Math.min(to, WORK[1]), true)}`;
+  await trace(el, [[`Checking ${span}`, `Checked ${span}`]]);
+  const slots = slotsFor(day, from, to, len).slice(0, 12), when = `${cap(dayWord(day))}${lab ? ' ' + lab : ''}`;
+  if (!slots.length) { say(el, `${esc(when)} has no open ${len} min slots. Other days with time:`); return chips(el, openDays(3, len, addDays(TODAY, 1)).map(x => [dayLabel(x), `Am I free ${dayChip(x)[1]}?`])); }
+  say(el, `${esc(when)} has ${numWord(slots.length).toLowerCase()} open ${len} min slot${slots.length > 1 ? 's' : ''}. Tap one to book it.`);
+  chips(el, slots.map(s => [fmtTime(s), `Book ${len} min on ${shortDate(s)} at ${fmtTime(s)}`]));
+}
+
+function renderRail() {
+  const to = addDays(TODAY, 14);
+  const list = live().filter(b => b.end > NOW && b.start < to).sort((a, b) => a.start - b.start);
+  let html = '', cur = null;
+  for (const b of list) {
+    const k = sod(b.start).getTime();
+    if (k !== cur) { cur = k; html += `<h4>${esc(offset(b.start) <= 1 ? dayLabel(b.start) : fmtDate(b.start))}</h4>`; }
+    html += `<div class="ri${b.uid === flashUid ? ' new' : ''}" data-uid="${b.uid}"><div><span class="rt">${fmtTime(b.start)}</span>${esc(b.title)}<small>${esc(b.who)}</small></div>`
+      + `<div class="x"><button type="button" data-do="move" title="Move" aria-label="Move ${esc(b.title)}">${icon('clock')}</button><button type="button" data-do="cancel" title="Cancel" aria-label="Cancel ${esc(b.title)}">${icon('x')}</button></div></div>`;
+  }
+  $('#railList').innerHTML = html || '<p class="none">Nothing in the next two weeks.</p>';
+  flashUid = null;
+}
+
+async function send(text) {
+  text = String(text).trim();
+  if (!text || busy) return;
+  setBusy(true);
+  addUser(text);
+  try { await handle(text); } catch (err) { console.error(err); say(bot(), 'Something went wrong in the prototype. Try rephrasing.'); }
+  setBusy(false);
+}
+function autosize() { input.style.height = 'auto'; if (input.value) input.style.height = Math.min(input.scrollHeight, 168) + 'px'; }
+function closeRail() { rail.classList.remove('open'); $('#railBtn').setAttribute('aria-expanded', 'false'); }
+function submit() { const v = input.value; if (!v.trim() || busy) return; input.value = ''; autosize(); send(v); }
+function newChat() {
+  draft = null; pending = null;
+  log.querySelectorAll('.msg').forEach(x => x.remove());
+  $('#empty').hidden = false;
+  input.focus();
+}
+
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-do]');
+  if (!btn || busy) return;
+  const b = bookings.find(x => x.uid === btn.closest('[data-uid]').dataset.uid);
+  if (!b) return;
+  closeRail();
+  const ref = `${b.title} on ${shortDate(b.start)} at ${fmtTime(b.start)}`;
+  send(btn.dataset.do === 'move' ? `Move ${ref}` : `Cancel ${ref}`);
+});
+input.addEventListener('input', autosize);
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
+$('#composer').addEventListener('submit', e => { e.preventDefault(); submit(); });
+document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } });
+$('#newChat').addEventListener('click', () => { if (!busy) newChat(); });
+$('#reset').addEventListener('click', () => { if (busy) return; seed(); renderRail(); newChat(); });
+$('#railBtn').addEventListener('click', () => { const o = rail.classList.toggle('open'); $('#railBtn').setAttribute('aria-expanded', String(o)); });
+$('#railClose').addEventListener('click', closeRail);
+$('.chat').addEventListener('click', closeRail);
+window.addEventListener('resize', autosize);
+
+$('#acct').textContent = `gokul · ${TZ}`;
+$('#clock').textContent = `Demo clock: ${fmtDate(NOW)}, ${fmtTime(NOW)}`;
+chips($('#starters'), STARTERS);
+seed();
+renderRail();
+}
+</script>
+</body>
+</html>

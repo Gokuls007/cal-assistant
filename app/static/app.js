@@ -102,6 +102,7 @@ function cardHTML(d, asking) {
 function addCard(el, d) {
   const card = document.createElement('div'); card.className = 'card';
   card.dataset.action = d.action_id; card.dataset.kind = d.kind;
+  card.setAttribute('role', 'group'); card.setAttribute('aria-label', d.title);
   card.innerHTML = cardHTML(d, true);
   card.addEventListener('click', e => {
     const b = e.target.closest('[data-act]');
@@ -379,6 +380,21 @@ async function loadMe() {
   }
 }
 
+// A stable color per meeting for the side panel timeline (from a fixed palette, so it's safe in CSS).
+const PALETTE = ['#6d5dfc', '#3b82f6', '#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6']; // no red: red means cancelled
+function hue(key) {
+  let h = 0x811c9dc5; // FNV-1a
+  for (const ch of String(key)) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return PALETTE[((h ^ (h >>> 16)) >>> 0) % PALETTE.length];
+}
+function showBriefing(b) {
+  const box = $('#brief');
+  if (!b || !b.lines || !b.lines.length) { box.hidden = true; return; }
+  $('#briefHi').textContent = b.greeting;
+  $('#briefText').textContent = b.lines.join(' ');
+  box.hidden = false;
+}
+
 let upcomingTimer = null;
 async function loadUpcoming() {
   clearTimeout(upcomingTimer);
@@ -391,14 +407,18 @@ async function loadUpcoming() {
     const uids = new Set(data.groups.flatMap(g => g.items.map(x => x.uid)));
     let html = '';
     for (const g of data.groups) {
-      html += `<h4>${esc(g.label)}</h4>`;
+      html += `<h4>${esc(g.label)}</h4><div class="tl">`;
       for (const b of g.items) {
         const fresh = knownUids && !knownUids.has(b.uid);
-        html += `<div class="ri${fresh ? ' new' : ''}" data-uid="${esc(b.uid)}" data-ref="${esc(b.ref)}"><div><span class="rt">${esc(b.time_label)}</span>${esc(b.title)}<small>${esc(b.who)}</small></div>`
+        html += `<div class="ri${fresh ? ' new' : ''}" style="--c:${hue(b.title + b.who)}" data-uid="${esc(b.uid)}" data-ref="${esc(b.ref)}"><div><span class="rt">${esc(b.time_label)}</span>${esc(b.title)}<small>${esc(b.who)}${b.duration ? ` · ${esc(b.duration)} min` : ''}</small></div>`
           + `<div class="x"><button type="button" data-do="move" title="Move" aria-label="Move ${esc(b.title)}">${icon('clock')}</button><button type="button" data-do="cancel" title="Cancel" aria-label="Cancel ${esc(b.title)}">${icon('x')}</button></div></div>`;
       }
+      html += '</div>';
     }
-    list.innerHTML = html || '<p class="none">Nothing in the next two weeks.</p>';
+    list.innerHTML = html || '<p class="none">Nothing in the next two weeks. Enjoy the quiet.</p>';
+    const count = $('#railCount');
+    count.hidden = !data.count; count.textContent = data.count;
+    showBriefing(data.briefing);
     knownUids = uids;
   } catch (e) {
     list.innerHTML = '';

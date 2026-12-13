@@ -103,7 +103,9 @@ async def test_upcoming_groups_live_meetings(api, cal, http) -> None:
     assert data["count"] == 2
     assert [g["label"] for g in data["groups"]] == ["Today · Mon, Dec 14", "Tomorrow · Tue, Dec 15"]
     assert data["groups"][0]["items"][0]["ref"] == "Sync with Marco on Dec 14 at 3:00 PM"
+    assert data["briefing"]["lines"][0] == "1 meeting left today, next at 3:00 PM."  # the 9 AM one is over
     query = route.calls.last.request.url.params
+    assert query["afterStart"].startswith("2026-12-14T05:00:00")  # start of today, for the briefing
     assert query["beforeEnd"].startswith("2026-12-28T05:00:00")  # end of the 14th local day
 
 

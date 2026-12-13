@@ -2,9 +2,9 @@
 
 A chat (and voice) assistant for your cal.com calendar. Ask in plain words: "book a 30-min intro with a candidate Thursday afternoon", "what's on tomorrow?", "move my 3pm to later today", "cancel the Acme demo, they asked to push to January". It checks your real availability before offering times, shows them as clickable chips, and puts a confirmation card in front of every booking, move or cancellation. Nothing changes in cal.com until you click the card or say yes. It has a playful **Fun** voice and a plain **Focused** one.
 
-![Cal assistant: the empty chat with starter prompts and the Upcoming panel](docs/screenshot.jpg)
+![Cal assistant: the briefing, starter prompts and the Upcoming timeline](docs/screenshot.jpg)
 
-Demo video: _link coming_
+Demo video: _link coming_ (the shot list is in [docs/DEMO.md](docs/DEMO.md))
 
 ## Quick start
 
@@ -49,7 +49,7 @@ To store a key without it showing on screen: `python scripts/set_key.py ANTHROPI
 - **Voice:** click the mic, talk, and it sends when you stop. Turn on the speaker to hear replies. A spoken "yes, book it" works like a typed one.
 - **Fun / Focused:** the header toggle changes the tone from the next reply on. It never changes what the assistant does.
 
-The **Upcoming** panel lists the next 14 days and refreshes after every change and once a minute.
+The **Upcoming** panel shows the next 14 days as a timeline and refreshes after every change and once a minute. When the app opens, a **briefing** sums up your day ("1 meeting left today, next at 3:00 PM. Longest free block: 10:30 AM–3 PM."). It's computed from your bookings in code, without the LLM, so it's instant and never makes things up.
 
 ## How it works
 

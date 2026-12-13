@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent import Agent, Emit
+from app.briefing import build_briefing
 from app.calcom import CalComClient, CalComError
 from app.config import Settings, get_settings
 from app.llm import create_llm
@@ -183,10 +184,13 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         r = rt(request)
         ctx = await r.context()
         now, today = ctx.now(), ctx.today()
+        start = window(today, None, None, ctx.fmt.tz)[0]
         end = window(today + timedelta(days=UPCOMING_DAYS - 1), None, None, ctx.fmt.tz)[1]
-        found = await r.cal.bookings(after_start=now - timedelta(hours=12), before_end=end)
-        live = sorted((b for b in found if b.status not in HIDDEN_STATUSES and b.end > now), key=lambda b: b.start)
-        return {"groups": agenda_groups(live, ctx.fmt, today), "count": len(live)}
+        found = await r.cal.bookings(after_start=start, before_end=end)
+        active = sorted((b for b in found if b.status not in HIDDEN_STATUSES), key=lambda b: b.start)
+        live = [b for b in active if b.end > now]
+        return {"groups": agenda_groups(live, ctx.fmt, today), "count": len(live),
+                "briefing": build_briefing(active, now, ctx.fmt, ctx.profile.name)}
 
     @app.post("/api/chat")
     async def chat(body: ChatIn, request: Request) -> Any:

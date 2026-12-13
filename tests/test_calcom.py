@@ -103,6 +103,22 @@ def test_parse_slots_accepts_plain_strings() -> None:
     assert parse_slots({}) == [] and parse_slots(None) == []
 
 
+def test_parse_slots_accepts_start_only_objects() -> None:
+    # Live API without format=range returns {start} objects with no end.
+    slots = parse_slots({"2026-12-14": [{"start": "2026-12-14T09:00:00.000-05:00"}]}, default_minutes=30)
+    assert slots[0].start.hour == 9 and slots[0].end.minute == 30
+    assert parse_slots({"2026-12-14": [{"start": "2026-12-14T09:00:00.000-05:00"}]})[0].end is None
+
+
+def test_confirmation_policy_disabled_means_no_confirmation() -> None:
+    # Live shape: "confirmationPolicy": {"disabled": true}
+    from app.calcom import parse_event_type
+    base = {"id": 1, "title": "30 min", "slug": "30min", "lengthInMinutes": 30}
+    assert not parse_event_type({**base, "confirmationPolicy": {"disabled": True}}).requires_confirmation
+    assert parse_event_type({**base, "confirmationPolicy": {"type": "always"}}).requires_confirmation
+    assert not parse_event_type(base).requires_confirmation
+
+
 async def test_bookings_follows_pagination(cal: CalComClient, mock_api) -> None:
     pages = [
         httpx.Response(200, json={"status": "success", "data": [booking_json("a")],

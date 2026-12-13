@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     openai_base_url: str | None = None
     llm_model: str | None = None
+    llm_fallback_models: str | None = None  # comma-separated, same provider and key; used when rate-limited
 
     default_mode: Literal["fun", "focused"] = "fun"
     user_timezone: str | None = None
@@ -68,6 +69,10 @@ class Settings(BaseSettings):
         if self.openai_api_key:
             return "openai"
         raise RuntimeError("Set ANTHROPIC_API_KEY or OPENAI_API_KEY in .env")
+
+    def fallback_models(self) -> list[str]:
+        """LLM_FALLBACK_MODELS as a list, without blanks or duplicates."""
+        return list(dict.fromkeys(m.strip() for m in (self.llm_fallback_models or "").split(",") if m.strip()))
 
     def resolved_model(self) -> str:
         """LLM_MODEL if set, else the provider's default."""

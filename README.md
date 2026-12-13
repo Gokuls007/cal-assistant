@@ -37,6 +37,8 @@ Set **one** LLM key; `LLM_PROVIDER` defaults to whichever is set.
 - **OpenAI-compatible APIs** such as Gemini, Groq or Ollama: set `LLM_PROVIDER=openai`, `OPENAI_BASE_URL` to their endpoint, `OPENAI_API_KEY` and `LLM_MODEL`.
   For Gemini's free tier: `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/` and `LLM_MODEL=gemini-flash-lite-latest` (fast; the full Flash model took 30 s or more per call on the free tier). Gemini's thought signatures on tool calls are passed back automatically.
 
+**Rate limits.** Free tiers cap requests per minute and per day. When the model answers "rate-limited" or "overloaded", the app waits 3 s, then 8 s, retrying the same model, then moves to the models in `LLM_FALLBACK_MODELS` (comma-separated, e.g. `LLM_FALLBACK_MODELS=gemini-flash-latest`). Errors that won't pass on their own, such as a rejected key, are shown at once. The header shows whichever model answered last.
+
 Other settings: `DEFAULT_MODE` (`fun` or `focused`), `USER_TIMEZONE` (overrides the timezone in your cal.com profile), `CAL_API_BASE_URL` (self-hosted cal.com).
 
 To store a key without it showing on screen: `python scripts/set_key.py ANTHROPIC_API_KEY`.

@@ -99,11 +99,12 @@ class OpenAILLM:
         except openai.NotFoundError as exc:
             raise LLMError(f"The API doesn't know the model '{self.model}'.") from exc
         except openai.RateLimitError as exc:
-            raise LLMError("The model is rate-limited right now. Try again in a moment.") from exc
+            raise LLMError("The model is rate-limited right now. Try again in a moment.", retryable=True) from exc
         except openai.BadRequestError as exc:
             raise LLMError(f"The model request was rejected: {error_text(exc)}") from exc
         except openai.APIStatusError as exc:
-            raise LLMError("The model service had a problem. Try again in a moment.") from exc
+            raise LLMError("The model service had a problem. Try again in a moment.",
+                           retryable=exc.status_code in (500, 502, 503, 504, 529)) from exc
         except openai.APIConnectionError as exc:
             raise LLMError("Couldn't reach the model service. Check OPENAI_BASE_URL and your connection.") from exc
 

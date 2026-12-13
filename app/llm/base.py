@@ -47,11 +47,16 @@ class LLMResponse:
 
 
 class LLMError(Exception):
-    """The model provider failed. `message` is safe to show the user."""
+    """The model provider failed. `message` is safe to show the user.
 
-    def __init__(self, message: str) -> None:
+    `retryable` marks failures that pass on their own (rate limits, an overloaded service),
+    so a caller may wait and try again or switch to a fallback model.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.message = message
+        self.retryable = retryable
 
 
 class LLM(Protocol):

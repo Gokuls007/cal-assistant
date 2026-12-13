@@ -126,7 +126,7 @@ class AnthropicLLM:
             except anthropic.NotFoundError as exc:
                 raise LLMError(f"Anthropic doesn't know the model '{self.model}'.") from exc
             except anthropic.RateLimitError as exc:
-                raise LLMError("The model is rate-limited right now. Try again in a moment.") from exc
+                raise LLMError("The model is rate-limited right now. Try again in a moment.", retryable=True) from exc
             except anthropic.BadRequestError as exc:
                 if "credit balance" in str(exc.message).lower():
                     raise LLMError("The Anthropic account is out of credits. Add some under "

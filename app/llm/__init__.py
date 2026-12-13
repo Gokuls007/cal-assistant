@@ -9,8 +9,16 @@ __all__ = ["LLM", "LLMError", "LLMResponse", "Message", "ToolCall", "create_llm"
 
 
 def create_llm(settings: Settings) -> LLM:
-    """The configured provider's adapter."""
-    provider, model = settings.resolved_provider(), settings.resolved_model()
+    """The configured model, wrapped to retry rate limits and fall back to LLM_FALLBACK_MODELS."""
+    from app.llm.resilient import ResilientLLM
+
+    primary = _adapter(settings, settings.resolved_model())
+    fallbacks = [_adapter(settings, m) for m in settings.fallback_models() if m != primary.model]
+    return ResilientLLM(primary, fallbacks)
+
+
+def _adapter(settings: Settings, model: str) -> LLM:
+    provider = settings.resolved_provider()
     if provider == "anthropic":
         from app.llm.anthropic_llm import AnthropicLLM
 

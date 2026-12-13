@@ -33,6 +33,21 @@ class CalComError(Exception):
         self.code = code
         self.message = message
 
+    def friendly(self) -> str:
+        """A short plain sentence the model can pass on to the user."""
+        text = self.message.lower()
+        if self.status in (401, 403):
+            return "cal.com rejected the API key or this account can't do that."
+        if self.status == 404:
+            return "cal.com couldn't find that booking or event type."
+        if self.status == 429:
+            return "cal.com is rate-limiting us. Try again in a moment."
+        if self.status >= 500:
+            return "cal.com is having trouble right now. Try again in a moment."
+        if any(k in text for k in ("already has booking", "not available", "no available users", "slot")):
+            return "That slot was just taken or isn't available any more."
+        return f"cal.com said: {self.message}"
+
 
 # ---------------------------------------------------------------- models
 

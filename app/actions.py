@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from app.calcom import Booking, CalComClient, CalComError, Slot
+from app.calcom import Booking, CalComClient, CalComError, Slot, short_title
 from app.timeutil import TimeFmt, window
 
 Kind = Literal["book", "reschedule", "cancel"]
@@ -101,7 +101,7 @@ class PendingAction:
         """Data for the `action_update` SSE event, reflecting the current state."""
         title, rows = _CARD[self.kind][0], [list(r) for r in self.rows]
         if self.state == "done":
-            title = (self.result.title if self.result and self.result.title else self.subject)
+            title = short_title(self.result) if self.result and self.result.title else self.subject
             if self.kind == "book" and self.result:
                 emails = [a.email for a in self.result.attendees if a.email]
                 if emails:
@@ -196,7 +196,8 @@ async def execute(
         return await _run(action, cal, fmt, now)
     except CalComError as err:
         action.state, action.error = "failed", err.friendly()
-        alternatives = await _alternatives(action, cal, fmt, now) if action.kind != "cancel" else []
+        slot_issue = action.kind != "cancel" and err.slot_problem
+        alternatives = await _alternatives(action, cal, fmt, now) if slot_issue else []
         return ExecResult(False, action, f"Nothing changed. {action.error}", alternatives=alternatives)
     except Exception:
         action.state, action.error = "failed", "unexpected error"

@@ -241,3 +241,28 @@ async def test_openai_auth_error() -> None:
     rec = Recorder(httpx2.Response(401, json={"error": {"message": "bad key", "type": "invalid_request_error"}}))
     with pytest.raises(LLMError, match="OPENAI_API_KEY"):
         await collect(openai_llm(rec), [Message(role="user", content="hi")])
+
+
+async def test_gemini_thought_signature_is_sent_back() -> None:
+    """Gemini's OpenAI-compatible API returns a thought signature on each tool call and rejects
+    the next request with a 400 unless it comes back unchanged."""
+    signature = {"google": {"thought_signature": "sig=="}}
+    rec = Recorder(sse([
+        chunk({"tool_calls": [{"index": 0, "id": "g1", "type": "function", "extra_content": signature,
+                               "function": {"name": "list_bookings", "arguments": '{"start_date": "2026-12-15"}'}}]}),
+        chunk({}, "tool_calls"), (None, "[DONE]")]), openai_stream())
+    llm = openai_llm(rec, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
+    first, _ = await collect(llm, [Message(role="user", content="tomorrow?")])
+    assert first.message.tool_calls[0].extra == {"extra_content": signature}
+    history = [Message(role="user", content="tomorrow?"), first.message,
+               Message(role="tool", content="{}", tool_call_id="g1")]
+    await collect(llm, history)
+    sent = rec.body(1)["messages"][2]["tool_calls"][0]
+    assert sent["extra_content"] == signature and sent["id"] == "g1"
+
+
+async def test_gemini_error_list_is_unwrapped() -> None:
+    rec = Recorder(httpx2.Response(400, json=[{"error": {"code": 400, "message": "Function call is missing a thought_signature",
+                                                         "status": "INVALID_ARGUMENT"}}]))
+    with pytest.raises(LLMError, match="missing a thought_signature"):
+        await collect(openai_llm(rec), [Message(role="user", content="hi")])

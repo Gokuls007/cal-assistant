@@ -33,6 +33,7 @@ Set **one** LLM key; `LLM_PROVIDER` defaults to whichever is set.
 - **Anthropic** (default model `claude-sonnet-5-5`).
 - **OpenAI** (default `gpt-6.1-terra`), through Chat Completions with tools.
 - **OpenAI-compatible APIs** such as Gemini, Groq or Ollama: set `LLM_PROVIDER=openai`, `OPENAI_BASE_URL` to their endpoint, `OPENAI_API_KEY` and `LLM_MODEL`.
+  For Gemini's free tier: `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/` and `LLM_MODEL=gemini-flash-lite-latest` (fast; the full Flash model took 30 s or more per call on the free tier). Gemini's thought signatures on tool calls are passed back automatically.
 
 Other settings: `DEFAULT_MODE` (`fun` or `focused`), `USER_TIMEZONE` (overrides the timezone in your cal.com profile), `CAL_API_BASE_URL` (self-hosted cal.com).
 
@@ -97,6 +98,7 @@ The unit tests cover the cal.com client (URLs, headers, versions, pagination, re
 - Single user, with an API key instead of OAuth.
 - No persistence: chats and pending actions live in memory.
 - Recurring events, seated events and team round-robin aren't supported.
+- cal.com refuses attendee emails that can't receive mail (`example.com` addresses, for instance). The booking card then shows "Not done" with cal.com's reason, and the assistant asks for a working address.
 - Voice depends on the browser: recognition works in Chrome and Edge, not Firefox. Chrome sends the audio to Google's servers for recognition; it works on `localhost` without HTTPS.
 - Next: OAuth for multiple users, persistence, and attendee-timezone suggestions.
 

@@ -329,6 +329,18 @@ async def test_post_error_fails_cleanly(ctx: ToolContext, api) -> None:
     result = await execute(action, cal=ctx.cal, fmt=ctx.fmt, now=NOW, via="button", current_turn=2)
     assert not result.ok and action.state == "failed" and "just taken" in result.message
     assert api.create.call_count == 1  # never retried
+    assert result.alternatives  # the time was the problem, so offer others
+
+
+async def test_email_rejected_at_execution_offers_no_times(ctx: ToolContext, api) -> None:
+    """Live cal.com refuses attendee emails that can't receive mail (example.com, for one)."""
+    await run_tool("propose_booking", priya(attendee_email="priya@example.com"), ctx)
+    api.create.return_value = httpx.Response(400, json={"status": "error", "error": {
+        "code": "BadRequestException", "message": "Attendee email priya@example.com cannot receive mail"}})
+    action = ctx.session.actions.get("a1")
+    result = await execute(action, cal=ctx.cal, fmt=ctx.fmt, now=NOW, via="button", current_turn=2)
+    assert not result.ok and action.state == "failed"
+    assert "cannot receive mail" in result.message and result.alternatives == []
 
 
 async def test_pending_booking_badge(ctx: ToolContext, api) -> None:

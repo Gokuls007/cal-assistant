@@ -22,6 +22,9 @@ class ToolCall:
     name: str
     arguments: dict[str, Any]
     parse_error: str | None = None  # set when the provider sent arguments that aren't a JSON object
+    # Provider-specific fields on the call that must be sent back unchanged, such as
+    # Gemini's `extra_content.google.thought_signature` on the OpenAI-compatible API.
+    extra: dict[str, Any] | None = None
 
 
 @dataclass

@@ -32,7 +32,7 @@ def to_openai_messages(system: str, messages: list[Message]) -> list[dict[str, A
         elif m.role == "assistant":
             msg: dict[str, Any] = {"role": "assistant", "content": m.content or None}
             if m.tool_calls:
-                msg["tool_calls"] = [{"id": c.id, "type": "function",
+                msg["tool_calls"] = [{**(c.extra or {}), "id": c.id, "type": "function",
                                       "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
                                      for c in m.tool_calls]
             elif not m.content:
@@ -41,6 +41,18 @@ def to_openai_messages(system: str, messages: list[Message]) -> list[dict[str, A
         else:
             out.append({"role": "user", "content": m.content})
     return out
+
+
+def error_text(exc: openai.APIStatusError) -> str:
+    """The provider's own error message. Gemini wraps it in a list, which the SDK doesn't unpack."""
+    body = exc.body
+    if isinstance(body, list) and body:
+        body = body[0]
+    if isinstance(body, dict):
+        err = body.get("error", body)
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])[:300]
+    return exc.message
 
 
 def parse_arguments(raw: str) -> tuple[dict[str, Any], str | None]:
@@ -89,7 +101,7 @@ class OpenAILLM:
         except openai.RateLimitError as exc:
             raise LLMError("The model is rate-limited right now. Try again in a moment.") from exc
         except openai.BadRequestError as exc:
-            raise LLMError(f"The model request was rejected: {exc.message}") from exc
+            raise LLMError(f"The model request was rejected: {error_text(exc)}") from exc
         except openai.APIStatusError as exc:
             raise LLMError("The model service had a problem. Try again in a moment.") from exc
         except openai.APIConnectionError as exc:
@@ -112,7 +124,10 @@ class OpenAILLM:
                 if on_text:
                     await on_text(delta.content)
             for tc in delta.tool_calls or []:
-                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": "", "extra": {}})
+                for key, value in (tc.model_extra or {}).items():  # e.g. Gemini's thought signature
+                    if value is not None:
+                        slot["extra"][key] = value
                 if tc.id:
                     slot["id"] = tc.id
                 if tc.function and tc.function.name:
@@ -125,7 +140,7 @@ class OpenAILLM:
         for i in sorted(calls):
             args, error = parse_arguments(calls[i]["arguments"])
             tool_calls.append(ToolCall(id=calls[i]["id"] or f"call_{i}", name=calls[i]["name"], arguments=args,
-                                       parse_error=error))
+                                       parse_error=error, extra=calls[i]["extra"] or None))
         stop = _STOP.get(finish, "end")
         if tool_calls and stop == "end":
             stop = "tool_use"

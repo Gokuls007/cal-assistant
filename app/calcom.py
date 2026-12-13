@@ -7,6 +7,7 @@ the fields the assistant uses, and every non-2xx response becomes a `CalComError
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
@@ -44,12 +45,34 @@ class CalComError(Exception):
             return "cal.com is rate-limiting us. Try again in a moment."
         if self.status >= 500:
             return "cal.com is having trouble right now. Try again in a moment."
-        if any(k in text for k in ("already has booking", "not available", "no available users", "slot")):
+        if self.slot_problem:
             return "That slot was just taken or isn't available any more."
         return f"cal.com said: {self.message}"
 
+    @property
+    def slot_problem(self) -> bool:
+        """True when the time itself was the problem, so offering other times helps."""
+        text = self.message.lower()
+        return self.status == 409 or any(k in text for k in ("already has booking", "not available",
+                                                              "no available users", "slot"))
+
 
 # ---------------------------------------------------------------- models
+
+
+_DEFAULT_TITLE = re.compile(r"^(?P<type>.+?) between .+ and .+$")
+
+
+def short_title(b: Booking) -> str:
+    """A card-sized title. cal.com's default "30 min meeting between A and B" repeats the
+    attendee shown underneath, so prefer the booking's note, else just the event type part."""
+    match = _DEFAULT_TITLE.match(b.title or "")
+    if not match:
+        return b.title or "Meeting"
+    notes = b.booking_fields_responses.get("notes") if isinstance(b.booking_fields_responses, dict) else None
+    if isinstance(notes, str) and 0 < len(notes.strip()) <= 48 and "\n" not in notes.strip():
+        return notes.strip()
+    return match.group("type")
 
 
 @dataclass(frozen=True)

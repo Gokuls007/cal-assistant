@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable
 from pydantic import BaseModel, Field, ValidationError
 
 from app.actions import day_slots, execute, nearest_slots, slot_option
-from app.calcom import Booking, CalComClient, CalComError, EventType, Profile, to_utc_iso
+from app.calcom import Booking, CalComClient, CalComError, EventType, Profile, short_title, to_utc_iso
 from app.sessions import Session
 from app.timeutil import TimeFmt, local_datetime, parse_date, window, zone
 
@@ -229,21 +229,6 @@ async def _live_booking(ctx: ToolContext, uid: str) -> Booking:
 
 def _who(b: Booking) -> str:
     return ", ".join(a.name or a.email for a in b.attendees) or "no attendees"
-
-
-_DEFAULT_TITLE = re.compile(r"^(?P<type>.+?) between .+ and .+$")
-
-
-def short_title(b: Booking) -> str:
-    """A card-sized title. cal.com's default "30 min meeting between A and B" repeats the
-    attendee shown underneath, so prefer the booking's note, else just the event type part."""
-    match = _DEFAULT_TITLE.match(b.title or "")
-    if not match:
-        return b.title or "Meeting"
-    notes = b.booking_fields_responses.get("notes") if isinstance(b.booking_fields_responses, dict) else None
-    if isinstance(notes, str) and 0 < len(notes.strip()) <= 48 and "\n" not in notes.strip():
-        return notes.strip()
-    return match.group("type")
 
 
 def _check_email(value: str, what: str) -> str:

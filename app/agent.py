@@ -181,6 +181,8 @@ class Agent:
                 history.append(Message(role="assistant", content=STUCK_REPLY))
                 await emit(UIEvent("text", {"text": STUCK_REPLY}))
         except LLMError as err:
+            if history and history[-1] is incoming:  # the model never saw it; a retry sends it again
+                history.pop()
             await emit(UIEvent("error", {"message": err.message}))
         finally:
             trim_history(history)

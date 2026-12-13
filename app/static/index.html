@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cal assistant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-cal" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M16 3v4M8 3v4M4 11h16"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M5 6h.01M5 12h.01M5 18h.01"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></symbol>
+<symbol id="i-retry" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v5h5"/></symbol>
+</svg>
+
+<div class="app">
+<header class="top">
+<div class="brand"><span class="logo"><svg class="i" aria-hidden="true"><use href="#i-cal"/></svg></span>Cal assistant</div>
+<div class="acct"><span class="dot" id="acctDot" aria-hidden="true"></span><span id="acct">Connecting…</span></div>
+<button type="button" class="rbtn" id="railBtn" aria-label="Upcoming" aria-expanded="false" aria-controls="rail"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg><span class="lbl">Upcoming</span></button>
+<button type="button" id="newChat" aria-label="New chat"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span class="lbl">New chat</span></button>
+</header>
+
+<main class="main">
+<section class="chat" aria-label="Conversation">
+<div class="log" id="log" aria-live="polite">
+<div class="empty" id="empty">
+<h1>What should I set up?</h1>
+<p>Ask in plain words. I check your cal.com availability before offering times, and nothing is booked, moved or cancelled until you confirm.</p>
+<div id="starters"></div>
+</div>
+</div>
+<form class="composer" id="composer">
+<div class="box">
+<textarea id="input" rows="1" placeholder="Book, move or cancel a meeting…" aria-label="Message"></textarea>
+<button type="submit" class="send" id="send" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+</div>
+<div class="hint">Enter to send · Shift+Enter for a new line · Ctrl+K to focus</div>
+</form>
+</section>
+<aside class="rail" id="rail" aria-label="Upcoming meetings">
+<div class="rh">Upcoming<button type="button" class="rclose" id="railClose" aria-label="Close upcoming"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+<div id="railList"><p class="none">Loading…</p></div>
+</aside>
+</main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

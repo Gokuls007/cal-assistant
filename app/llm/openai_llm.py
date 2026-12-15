@@ -13,6 +13,8 @@ import openai
 
 from app.llm.base import TEMPERATURE, LLMError, LLMResponse, Message, TextCallback, ToolCall
 
+CALL_TIMEOUT = 45.0  # seconds without progress before a call gives up (the SDK's own retries are off)
+
 _STOP = {"stop": "end", "tool_calls": "tool_use", "function_call": "tool_use", "length": "max_tokens",
          "content_filter": "refusal"}
 
@@ -74,7 +76,7 @@ class OpenAILLM:
     def __init__(self, api_key: str, model: str, base_url: str | None = None, *,
                  client: openai.AsyncOpenAI | None = None) -> None:
         self.model = model
-        self._client = client or openai.AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=60.0)
+        self._client = client or openai.AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=CALL_TIMEOUT, max_retries=0)
         self._send_temperature = True
 
     async def complete(
@@ -105,6 +107,8 @@ class OpenAILLM:
         except openai.APIStatusError as exc:
             raise LLMError("The model service had a problem. Try again in a moment.",
                            retryable=exc.status_code in (500, 502, 503, 504, 529)) from exc
+        except openai.APITimeoutError as exc:
+            raise LLMError("The model took too long to answer. Try again in a moment.", slow=True) from exc
         except openai.APIConnectionError as exc:
             raise LLMError("Couldn't reach the model service. Check OPENAI_BASE_URL and your connection.") from exc
 

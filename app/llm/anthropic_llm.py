@@ -86,7 +86,7 @@ class AnthropicLLM:
 
     def __init__(self, api_key: str, model: str, *, client: anthropic.AsyncAnthropic | None = None) -> None:
         self.model = model
-        self._client = client or anthropic.AsyncAnthropic(api_key=api_key, timeout=60.0)
+        self._client = client or anthropic.AsyncAnthropic(api_key=api_key, timeout=60.0, max_retries=0)
 
     async def complete(
         self,

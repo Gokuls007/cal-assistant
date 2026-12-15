@@ -88,7 +88,7 @@ async def test_view_tomorrow(api, cal) -> None:
     agent, llm, session = make(cal, use("list_bookings", start_date="2026-12-15"), say("One meeting tomorrow."))
     ev = Events()
     await agent.chat(session, "What's on my calendar tomorrow?", ev)
-    assert ev.types() == ["status", "bookings", "status", "text", "done"]
+    assert ev.types() == ["status", "bookings", "status", "text", "suggest", "done"]
     assert ev.of("status")[0] == {"id": "t1-1", "text": "Checking Tue, Dec 15", "state": "running"}
     assert ev.of("status")[1]["state"] == "done"
     assert ev.of("bookings")[0]["groups"][0]["label"] == "Tomorrow · Tue, Dec 15"

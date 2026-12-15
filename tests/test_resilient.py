@@ -55,3 +55,22 @@ def test_factory_builds_the_fallback_chain():
     llm = create_llm(settings)
     assert isinstance(llm, ResilientLLM)
     assert [x.model for x in llm.chain] == ["m1", "m2", "m3"] and llm.model == "m1" and llm.provider == "openai"
+
+
+async def test_a_model_that_stayed_busy_is_skipped_for_a_while(sleeper):
+    clock = [100.0]
+    primary = named("a", BUSY, BUSY, BUSY, say("a is back"))
+    backup = named("b", say("b1"), say("b2"))
+    llm = ResilientLLM(primary, [backup], waits=(3, 8), sleep=sleeper, cooldown=60, clock=lambda: clock[0])
+    assert (await llm.complete("s", [], [])).message.content == "b1"
+    assert (await llm.complete("s", [], [])).message.content == "b2"  # straight to b: no new waits on a
+    assert sleeper.calls == [3, 8] and len(primary.calls) == 3
+    clock[0] += 61
+    assert (await llm.complete("s", [], [])).message.content == "a is back" and llm.model == "a"
+
+
+async def test_a_timeout_moves_straight_to_the_next_model(sleeper):
+    slow = LLMError("The model took too long to answer.", slow=True)
+    llm = ResilientLLM(named("a", slow), [named("b", say("from b"))], waits=(3, 8), sleep=sleeper)
+    assert (await llm.complete("s", [], [])).message.content == "from b"
+    assert sleeper.calls == []

@@ -130,6 +130,19 @@ function cardHTML(d, asking) {
   const acts = asking ? `<div class="acts"><button type="button" class="${d.danger ? 'danger' : 'pri'}" data-act="confirm">${esc(d.confirm_label)}</button><button type="button" data-act="dismiss">${esc(d.dismiss_label)}</button></div>` : '';
   return `<h3><span>${esc(d.title)}</span>${badge}</h3>${rows}${acts}`;
 }
+// Reply suggestions under the latest answer. Clicking one sends it; a new turn clears them.
+function suggChips(el, items) {
+  const w = document.createElement('div'); w.className = 'chips sugg';
+  for (const it of items) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.innerHTML = `${icon('zap')}<span></span>`;
+    b.querySelector('span').textContent = it.label;
+    b.addEventListener('click', () => { if (busy) return; voice.interrupt(); send(it.text); });
+    w.append(b);
+  }
+  el.append(w); scrollDown();
+}
+function clearSuggestions() { document.querySelectorAll('.sugg').forEach(x => x.remove()); }
+
 function addCard(el, d) {
   const card = document.createElement('div'); card.className = 'card';
   card.dataset.action = d.action_id; card.dataset.kind = d.kind;
@@ -242,7 +255,7 @@ class Turn {
   }
   handle(type, d) {
     if (type !== 'done') this.stopTyping();
-    if (this.record && !replaying) {
+    if (this.record && !replaying && type !== 'suggest') {
       if (type === 'text' && this.record.length && this.record[this.record.length - 1][0] === 'text') {
         const last = this.record[this.record.length - 1][1];
         this.record[this.record.length - 1][1] = { text: (last.text ?? last.delta ?? '') + (d.delta ?? d.text ?? '') };
@@ -264,7 +277,8 @@ class Turn {
         const ag = document.createElement('div'); ag.className = 'ag'; ag.innerHTML = agendaHTML(d.groups || []);
         this.el.append(ag); scrollDown(); return;
       }
-      case 'confirm': this.textEl = null; this.summary = cardSummary(d); return addCard(this.el, d);
+      case 'confirm': this.textEl = null; this.summary = cardSummary(d); this.card = d; return addCard(this.el, d);
+      case 'suggest': this.suggest = d.items || []; return suggChips(this.el, this.suggest);
       case 'draft': this.textEl = null; this.summary = "I've drafted an email with a few times. Copy it when you're ready."; return addDraft(this.el, d);
       case 'action_update': return updateCard(this.el, d);
       case 'refresh_upcoming': week.refresh(); return loadUpcoming();
@@ -317,6 +331,7 @@ async function send(text, ref = null, { echo = true } = {}) {
   text = String(text).trim();
   if (!text || busy) return;
   voice.hush();
+  clearSuggestions();
   setBusy(true);
   if (echo) addUser(text);
   const turn = new Turn(botEl(), () => send(text, ref, { echo: false }));
@@ -327,6 +342,7 @@ async function send(text, ref = null, { echo = true } = {}) {
 async function runAction(actionId, act, card) {
   if (busy) return;
   voice.hush();
+  clearSuggestions();
   setBusy(true);
   const turn = new Turn(botEl(), () => runAction(actionId, act, card));
   await stream(`/api/actions/${encodeURIComponent(actionId)}/${act}`, { session_id: sessionId, mode }, turn);
@@ -381,18 +397,23 @@ function speakable(text) {
     .replace(/\s+/g, ' ').trim();
 }
 
-// Words that end hands-free mode when said on their own.
-const STOP_WORDS = /^(?:ok(?:ay)?[,\s]+)?(?:stop(?: listening| talking)?|end(?: hands[- ]free)?|that'?s all|that is all|goodbye|bye|i'?m done|never ?mind|cancel hands[- ]free)[.!\s]*(?:thanks?(?: you)?)?[.!\s]*$/i;
-const MAX_MISSES = 3; // silent rounds in a row before hands-free pauses
+// Words that end voice mode when said on their own.
+const STOP_WORDS = /^(?:ok(?:ay)?[,\s]+)?(?:stop(?: listening| talking)?|end(?: hands[- ]free| voice(?: mode)?)?|that'?s all|that is all|goodbye|bye|i'?m done|never ?mind|cancel hands[- ]free)[.!\s]*(?:thanks?(?: you)?)?[.!\s]*$/i;
+const MAX_MISSES = 3; // silent rounds in a row before voice mode pauses
 
+// Voice: the mic button dictates one message. Voice mode (the Talk button) is a full-screen
+// conversation: listen, send on pause, read the reply aloud, listen again, until you say stop.
 const voice = (() => {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
-  const mic = $('#mic'), speakBtn = $('#speak'), hfBtn = $('#handsfree'), bar = $('#hfbar'), barState = $('#hfstate');
+  const mic = $('#mic'), speakBtn = $('#speak'), talkBtn = $('#handsfree');
+  const vm = $('#vm'), orb = $('#orb'), vmState = $('#vmState'), vmYou = $('#vmYou'), vmBot = $('#vmBot'),
+    vmCard = $('#vmCard'), vmSugg = $('#vmSugg'), vmMute = $('#vmMute');
   const PLACEHOLDER = 'Book, move or cancel a meeting…';
   let on = store.get('cal.speak') === '1' && !!synth;
   let rec = null, base = '';
-  let free = false, misses = 0, resumeTimer = null;
+  let free = false, paused = false, misses = 0, resumeTimer = null;
+  let meter = null; // { stream, ctx, raf }
 
   function paintSpeaker() {
     speakBtn.setAttribute('aria-pressed', String(on));
@@ -403,8 +424,8 @@ const voice = (() => {
   }
   function state(name, label) {
     if (!free) return;
-    bar.dataset.state = name;
-    barState.textContent = label;
+    vm.dataset.state = name;
+    vmState.textContent = label;
   }
   function hush() { if (synth) synth.cancel(); }
   function say(text, then, force = false) {
@@ -413,39 +434,129 @@ const voice = (() => {
     const u = new SpeechSynthesisUtterance(text);
     u.lang = navigator.language || 'en-US';
     u.rate = mode === 'fun' ? 1.05 : 1;
+    u.onboundary = () => { if (free) orb.style.setProperty('--lvl', (0.45 + Math.random() * 0.55).toFixed(2)); };
     if (then) {
       // Chrome sometimes never fires onend on long utterances: fall back on a generous estimate.
       let fired = false;
-      const done = () => { if (!fired) { fired = true; clearTimeout(guard); then(); } };
+      const done = () => { if (!fired) { fired = true; clearTimeout(guard); orb.style.setProperty('--lvl', '0'); then(); } };
       const guard = setTimeout(done, 4000 + text.length * 90);
       u.onend = u.onerror = done;
     }
     state('speaking', 'Speaking…');
     synth.speak(u);
   }
-  // Hands-free: listen again once the reply has been read out.
+  // Voice mode: listen again once the reply has been read out.
   function resume() {
     clearTimeout(resumeTimer);
-    if (!free) return;
-    resumeTimer = setTimeout(() => { if (free && !busy && !rec) start(); }, 350);
+    if (!free || paused) return;
+    resumeTimer = setTimeout(() => { if (free && !paused && !busy && !rec) start(); }, 350);
   }
   function speakTurn(turn) {
+    if (free) showTurn(turn);
     if (!(on || free)) return;
     const words = turn.spoken.map(speakable).filter(Boolean).join(' ');
     say(words || speakable(turn.summary) || speakable(turn.failed), free ? resume : null);
   }
   function stopListening() { if (rec) rec.stop(); }
+  // Stop listening without sending what was heard (a chip or card button was clicked instead).
+  function interrupt() {
+    clearTimeout(resumeTimer);
+    hush();
+    if (rec) { rec.onend = null; try { rec.abort(); } catch (e) { /* already stopped */ } finish(); }
+    if (free) { vmYou.textContent = ''; state('thinking', 'Thinking…'); }
+  }
+
+  // ---- what the overlay shows: your words, the reply, a pending card, suggestions
+  function showTurn(turn) {
+    const text = turn.spoken.map(s => plain(s)).filter(Boolean).join(' ') || turn.summary || turn.failed || '';
+    vmBot.textContent = text;
+    vmBot.classList.toggle('bad', !!turn.failed && !turn.spoken.join('').trim());
+    const card = turn.card && cards.get(turn.card.action_id);
+    if (card && !card.dataset.state) {
+      const rows = (turn.card.rows || []).slice(0, 3).map(r => `<div><span>${esc(r[0])}</span><b>${esc(r[1])}</b></div>`).join('');
+      vmCard.innerHTML = `<div class="vm-ctitle">${esc(turn.card.title)}</div>${rows}
+        <div class="vm-cacts"><button type="button" class="vm-yes" data-act="confirm">${esc(turn.card.confirm_label || 'Confirm')}</button>
+        <button type="button" data-act="dismiss">${esc(turn.card.dismiss_label || 'Not now')}</button></div>
+        <div class="vm-chint">or just say “yes”</div>`;
+      vmCard.classList.toggle('danger', !!turn.card.danger);
+      vmCard.hidden = false;
+      vmCard.onclick = e => {
+        const b = e.target.closest('[data-act]');
+        if (!b || busy) return;
+        interrupt(); vmCard.hidden = true;
+        const real = card.querySelector(`[data-act="${b.dataset.act}"]`);
+        if (real) real.click();
+      };
+    } else vmCard.hidden = true;
+    vmSugg.innerHTML = '';
+    for (const it of turn.suggest || []) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'vm-chip'; b.textContent = it.label;
+      b.addEventListener('click', () => { if (busy) return; interrupt(); vmCard.hidden = true; vmSugg.innerHTML = ''; vmYou.textContent = it.text; send(it.text); });
+      vmSugg.append(b);
+    }
+  }
+
+  // ---- a live level meter for the orb (optional: the orb still breathes without it)
+  async function startMeter() {
+    if (meter || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      if (!free) { stream.getTracks().forEach(t => t.stop()); return; }
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const an = ctx.createAnalyser(); an.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      meter = { stream, ctx, raf: 0 };
+      const tick = () => {
+        an.getByteTimeDomainData(buf);
+        let sum = 0; for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
+        const lvl = Math.min(1, Math.sqrt(sum / buf.length) * 6);
+        if (vm.dataset.state === 'listening') orb.style.setProperty('--lvl', lvl.toFixed(2));
+        meter.raf = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (e) { /* no permission for the meter: recognition may still work */ }
+  }
+  function stopMeter() {
+    if (!meter) return;
+    cancelAnimationFrame(meter.raf);
+    meter.stream.getTracks().forEach(t => t.stop());
+    meter.ctx.close().catch(() => {});
+    meter = null;
+    orb.style.setProperty('--lvl', '0');
+  }
+
+  function pause(label) {
+    paused = true;
+    clearTimeout(resumeTimer);
+    if (rec) { rec.onend = null; try { rec.abort(); } catch (e) { /* stopped */ } finish(); }
+    vmMute.setAttribute('aria-pressed', 'true'); vmMute.setAttribute('aria-label', 'Resume listening');
+    state('paused', label || 'Paused · tap the orb to talk');
+  }
+  function unpause() {
+    paused = false; misses = 0;
+    vmMute.setAttribute('aria-pressed', 'false'); vmMute.setAttribute('aria-label', 'Pause listening');
+    hush();
+    if (!busy) start();
+  }
 
   function setFree(value, note) {
     free = value && !!Recognition;
     clearTimeout(resumeTimer);
-    hfBtn.setAttribute('aria-pressed', String(free));
-    hfBtn.setAttribute('aria-label', free ? 'End hands-free conversation' : 'Hands-free conversation');
-    bar.hidden = !free;
-    misses = 0;
-    if (free) { hush(); state('listening', 'Listening…'); if (!busy) start(); }
-    else {
-      if (rec) { rec.onend = null; rec.abort(); finish(); }
+    talkBtn.setAttribute('aria-pressed', String(free));
+    misses = 0; paused = false;
+    if (free) {
+      vm.hidden = false; document.body.classList.add('vm-open');
+      vmYou.textContent = ''; vmBot.textContent = 'Hi! What should we do with your calendar?'; vmCard.hidden = true; vmSugg.innerHTML = '';
+      vmMute.setAttribute('aria-pressed', 'false');
+      hush(); startMeter();
+      state('listening', 'Listening…');
+      if (!busy) start();
+      setTimeout(() => $('#vmEnd').focus(), 50);
+    } else {
+      if (rec) { rec.onend = null; try { rec.abort(); } catch (e) { /* stopped */ } finish(); }
+      stopMeter();
+      vm.hidden = true; document.body.classList.remove('vm-open');
       if (note) { input.placeholder = note; setTimeout(() => { input.placeholder = PLACEHOLDER; }, 5000); }
     }
   }
@@ -462,8 +573,9 @@ const voice = (() => {
     rec.interimResults = true;
     rec.continuous = false;
     base = !free && input.value.trim() ? input.value.trim() + ' ' : '';
-    let finalText = '', blocked = false;
-    mic.classList.add('on'); mic.setAttribute('aria-pressed', 'true'); mic.setAttribute('aria-label', 'Stop listening');
+    let finalText = '', blocked = '';
+    if (!free) { mic.classList.add('on'); mic.setAttribute('aria-pressed', 'true'); mic.setAttribute('aria-label', 'Stop listening'); }
+    else vmYou.textContent = '';
     state('listening', 'Listening…');
     rec.onresult = e => {
       let interim = '';
@@ -471,7 +583,8 @@ const voice = (() => {
         const r = e.results[i];
         if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
       }
-      input.value = base + finalText + interim; autosize();
+      if (free) vmYou.textContent = finalText + interim;
+      else { input.value = base + finalText + interim; autosize(); }
     };
     rec.onerror = e => {
       const why = { 'not-allowed': 'Microphone access is blocked. Allow it in the address bar and try again.',
@@ -479,27 +592,26 @@ const voice = (() => {
         'no-speech': free ? '' : "I didn't hear anything. Click the mic and try again.",
         'audio-capture': 'No microphone found.',
         'network': "Speech recognition couldn't reach its service." }[e.error];
-      if (e.error !== 'no-speech' && e.error !== 'aborted') blocked = true;
-      if (why) input.placeholder = why;
+      if (e.error !== 'no-speech' && e.error !== 'aborted') blocked = why || 'Voice input stopped.';
+      if (why && !free) input.placeholder = why;
     };
     rec.onend = () => {
       finish();
       const heard = finalText.trim(), text = (base + finalText).trim();
-      if (free && blocked) { setFree(false, input.placeholder); return; }
+      if (free && blocked) { pause(blocked); return; }
       if (free && STOP_WORDS.test(heard)) {
-        input.value = ''; autosize();
         setFree(false);
-        say('Okay, hands-free is off.', null, true);
+        say('Okay, talk soon.', null, true);
         return;
       }
       if (heard && !busy) {
         misses = 0;
-        input.value = ''; autosize();
+        if (!free) { input.value = ''; autosize(); }
         state('thinking', 'Thinking…');
+        vmCard.hidden = true; vmSugg.innerHTML = '';
         send(text);
       } else if (free) {
-        input.value = ''; autosize();
-        if (++misses >= MAX_MISSES) setFree(false, "Hands-free paused: I didn't hear anything.");
+        if (++misses >= MAX_MISSES) pause("Paused: I didn't hear anything. Tap the orb to talk.");
         else resume();
       }
       if (!free) setTimeout(() => { input.placeholder = PLACEHOLDER; }, 4000);
@@ -507,7 +619,6 @@ const voice = (() => {
     try { rec.start(); } catch (e) { finish(); }
   }
   function listen() {
-    if (free) { setFree(false); return; } // the mic ends hands-free instead of fighting it
     hush();
     if (rec) return stopListening();
     start();
@@ -515,10 +626,18 @@ const voice = (() => {
 
   if (Recognition) {
     mic.hidden = false; mic.addEventListener('click', listen);
-    hfBtn.hidden = false; hfBtn.addEventListener('click', () => setFree(!free));
-    $('#hfEnd').addEventListener('click', () => setFree(false));
-    // Chrome stops recognition in background tabs; end cleanly rather than loop on errors.
-    document.addEventListener('visibilitychange', () => { if (document.hidden && free) setFree(false, 'Hands-free ended when the tab was hidden.'); });
+    talkBtn.hidden = false; talkBtn.addEventListener('click', () => setFree(!free));
+    $('#vmEnd').addEventListener('click', () => setFree(false));
+    $('#vmClose').addEventListener('click', () => setFree(false));
+    vmMute.addEventListener('click', () => (paused ? unpause() : pause()));
+    // Tap the orb: talk now (cuts off a reply being read, or wakes a paused session).
+    orb.addEventListener('click', () => {
+      if (busy) return;
+      if (paused) return unpause();
+      if (vm.dataset.state === 'speaking') { hush(); clearTimeout(resumeTimer); start(); }
+    });
+    // Chrome stops recognition in background tabs: pause instead of looping on errors.
+    document.addEventListener('visibilitychange', () => { if (document.hidden && free && !paused) pause('Paused while the tab was hidden. Tap the orb to talk.'); });
   }
   if (synth) {
     speakBtn.addEventListener('click', () => { on = !on; store.set('cal.speak', on ? '1' : '0'); if (!on) hush(); paintSpeaker(); });
@@ -528,7 +647,7 @@ const voice = (() => {
   } else {
     speakBtn.disabled = true; speakBtn.title = "This browser can't read replies aloud.";
   }
-  return { hush, speakTurn, stopListening, setFree, isFree: () => free, stopWords: STOP_WORDS };
+  return { hush, speakTurn, stopListening, interrupt, setFree, isFree: () => free, isPaused: () => paused, stopWords: STOP_WORDS };
 })();
 
 // ---------------------------------------------------------------- header and side panel
@@ -917,19 +1036,50 @@ const soon = (() => {
 
 const theme = (() => {
   const btn = $('#theme');
-  const ORDER = ['system', 'light', 'dark'];
+  const ORDER = ['dark', 'light', 'system'];
   const ICON = { system: 'auto', light: 'sun', dark: 'moon' };
   const LABEL = { system: 'match system', light: 'light', dark: 'dark' };
-  let current = ORDER.includes(store.get('cal.theme')) ? store.get('cal.theme') : 'system';
+  const sysDark = window.matchMedia('(prefers-color-scheme: dark)');
+  if (store.get('cal.themeV') !== '2') { store.set('cal.theme', 'dark'); store.set('cal.themeV', '2'); } // black is the new default
+  let current = ORDER.includes(store.get('cal.theme')) ? store.get('cal.theme') : 'dark';
   function apply() {
     if (current === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = current;
+    document.documentElement.classList.toggle('is-dark', current === 'dark' || (current === 'system' && sysDark.matches));
     btn.innerHTML = icon(ICON[current]);
     btn.title = `Theme: ${LABEL[current]} (click to change)`; btn.setAttribute('aria-label', `Theme: ${LABEL[current]}`);
   }
   function next() { current = ORDER[(ORDER.indexOf(current) + 1) % ORDER.length]; store.set('cal.theme', current); apply(); }
   btn.addEventListener('click', next);
+  sysDark.addEventListener('change', apply);
   apply();
   return { next, get: () => current };
+})();
+
+// ---------------------------------------------------------------- 3D tilt on cards
+
+// Cards lean toward the pointer with a soft highlight where it is. Off for touch and reduced motion.
+(() => {
+  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const SEL = '.card, .ag, .brief, .ri, .vm-card';
+  const MAX = 6; // degrees
+  let active = null;
+  function reset(el) { el.style.removeProperty('--rx'); el.style.removeProperty('--ry'); el.classList.remove('tilting'); }
+  document.addEventListener('pointermove', e => {
+    const el = e.target.closest && e.target.closest(SEL);
+    if (active && active !== el) { reset(active); active = null; }
+    if (!el || el.closest('.wgrid')) return;
+    const r = el.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    const k = el.classList.contains('ri') ? 0.5 : 1;
+    el.style.setProperty('--rx', `${((0.5 - y) * MAX * k).toFixed(2)}deg`);
+    el.style.setProperty('--ry', `${((x - 0.5) * MAX * k).toFixed(2)}deg`);
+    el.style.setProperty('--mx', `${(x * 100).toFixed(1)}%`);
+    el.style.setProperty('--my', `${(y * 100).toFixed(1)}%`);
+    el.classList.add('tilting');
+    active = el;
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => { if (active) { reset(active); active = null; } });
 })();
 
 // ---------------------------------------------------------------- command palette (Ctrl+K)

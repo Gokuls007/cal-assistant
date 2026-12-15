@@ -17,6 +17,7 @@ from app.calcom import CalComClient, CalComError
 from app.llm.base import LLM, LLMError, Message
 from app.prompts import Mode, build_system_prompt
 from app.sessions import Session, trim_history
+from app.suggest import suggestions
 from app.tools import ToolContext, UIEvent, run_tool, status_line, tool_schemas, utcnow
 
 log = logging.getLogger(__name__)
@@ -162,6 +163,8 @@ class Agent:
             reply = f"Can't move it there: {out.content.get('error', 'that time is not free')}"
             note = f"(App note, not typed by the user: the user {why}, but moving booking {uid} to {day} {hhmm} failed: {out.content.get('error')})"
         await emit(UIEvent("text", {"text": reply}))
+        if out.ok:
+            await self._suggest(ctx, session, emit, reply=reply, kinds={"confirm"}, card_kind="reschedule")
         session.history.append(Message(role="user", content=note))
         session.history.append(Message(role="assistant", content=reply))
         trim_history(session.history)
@@ -188,6 +191,19 @@ class Agent:
         history.append(incoming)
         tools = tool_schemas()
         status_seq = 0
+        kinds: set[str] = set()
+        card_kind: str | None = None
+        final_text = ""
+        failed = False
+        outer_emit = emit
+
+        async def emit(event: UIEvent) -> None:  # noqa: F811 - records what the turn showed, for suggestions
+            nonlocal card_kind
+            kinds.add(event.type)
+            if event.type == "confirm":
+                card_kind = event.data.get("kind")
+            await outer_emit(event)
+
         try:
             for _ in range(self.max_rounds):
                 streamed: list[str] = []
@@ -201,6 +217,8 @@ class Agent:
                 if response.stop_reason == "refusal":
                     reply.content = REFUSAL_REPLY
                 history.append(reply)
+                if reply.content:
+                    final_text = reply.content
                 if not streamed and reply.content:
                     await emit(UIEvent("text", {"text": reply.content}))
                 if not reply.tool_calls:
@@ -231,9 +249,24 @@ class Agent:
             if history and history[-1] is incoming:  # the model never saw it; a retry sends it again
                 history.pop()
             await emit(UIEvent("error", {"message": err.message}))
+            failed = True
         finally:
             trim_history(history)
-            await emit(UIEvent("done", {}))
+            if not failed:
+                await self._suggest(ctx, session, outer_emit, reply=final_text, kinds=kinds, card_kind=card_kind)
+            await outer_emit(UIEvent("done", {}))
+
+    async def _suggest(self, ctx: ToolContext, session: Session, emit: Emit, *, reply: str, kinds: set[str],
+                       card_kind: str | None) -> None:
+        """Reply chips for the end of a turn. Never lets a failure here spoil the turn."""
+        try:
+            said = " ".join(m.content for m in session.history[-8:] if m.role == "user" and isinstance(m.content, str))
+            items = await suggestions(ctx, reply=reply, user_text=said, kinds=kinds, card_kind=card_kind)
+        except Exception:
+            log.exception("suggestions failed")
+            return
+        if items:
+            await emit(UIEvent("suggest", {"items": items}))
 
 
 _RUNNING = {"book": "Booking", "reschedule": "Moving the meeting", "cancel": "Cancelling",

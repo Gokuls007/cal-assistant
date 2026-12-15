@@ -9,6 +9,10 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/styles.css">
+<script>/* theme before first paint, so dark never flashes light */
+(function(){try{var v=localStorage.getItem('cal.themeV')==='2'?localStorage.getItem('cal.theme'):'dark';
+var d=document.documentElement;if(v==='light'||v==='dark')d.dataset.theme=v;
+if(v==='dark'||(v==='system'&&matchMedia('(prefers-color-scheme: dark)').matches)||!v)d.classList.add('is-dark');}catch(e){}})();</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -95,10 +99,9 @@
 </div>
 <div class="soon" id="soon" hidden role="status" aria-live="polite"></div>
 <form class="composer" id="composer">
-<div class="hfbar" id="hfbar" role="status" aria-live="polite" hidden><span class="hfdot" aria-hidden="true"></span><span id="hfstate">Listening…</span><span class="hfhint">Say “stop” to end · <kbd>Esc</kbd></span><button type="button" id="hfEnd">End</button></div>
 <div class="box">
 <textarea id="input" rows="1" placeholder="Book, move or cancel a meeting…" aria-label="Message"></textarea>
-<button type="button" class="mic hf" id="handsfree" aria-pressed="false" aria-label="Hands-free conversation" title="Hands-free: talk back and forth without clicking" hidden><svg class="i" aria-hidden="true"><use href="#i-waves"/></svg></button>
+<button type="button" class="talk" id="handsfree" aria-pressed="false" aria-label="Talk with the assistant" title="Voice mode: talk back and forth, hands-free" hidden><svg class="i" aria-hidden="true"><use href="#i-waves"/></svg><span>Talk</span></button>
 <button type="button" class="mic" id="mic" aria-pressed="false" aria-label="Speak a message" title="Speak a message" hidden><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
 <button type="submit" class="send" id="send" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
 </div>
@@ -133,6 +136,22 @@
 <div class="palette" id="palette" role="dialog" aria-modal="true" aria-label="Commands" hidden>
 <div class="pin"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="palInput" type="text" placeholder="Type a command or ask anything…" aria-label="Command" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="palList"><kbd>Esc</kbd></div>
 <ul id="palList" role="listbox"></ul>
+</div>
+<div class="vm" id="vm" role="dialog" aria-modal="true" aria-label="Voice conversation" data-state="listening" hidden>
+<div class="vm-top"><span class="vm-badge"><span class="vm-live" aria-hidden="true"></span>Voice mode</span><button type="button" class="vm-x" id="vmClose" aria-label="Close voice mode"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+<div class="vm-stage">
+<button type="button" class="orb" id="orb" aria-label="Tap to talk"><span class="orb-core"></span><span class="orb-ring r1"></span><span class="orb-ring r2"></span><span class="orb-ring r3"></span></button>
+<div class="vm-state" id="vmState" role="status" aria-live="polite">Listening…</div>
+<div class="vm-you" id="vmYou" aria-live="polite"></div>
+<div class="vm-bot" id="vmBot" aria-live="polite"></div>
+<div class="vm-card" id="vmCard" hidden></div>
+<div class="vm-sugg" id="vmSugg"></div>
+</div>
+<div class="vm-controls">
+<button type="button" class="vm-btn" id="vmMute" aria-pressed="false" aria-label="Pause listening" title="Pause / resume listening"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
+<button type="button" class="vm-end" id="vmEnd">End</button>
+</div>
+<div class="vm-hint">Just talk. Say “stop” to finish · tap the orb to cut in · <kbd>Esc</kbd></div>
 </div>
 <script src="/static/app.js"></script>
 </body>

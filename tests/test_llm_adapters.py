@@ -266,3 +266,17 @@ async def test_gemini_error_list_is_unwrapped() -> None:
                                                          "status": "INVALID_ARGUMENT"}}]))
     with pytest.raises(LLMError, match="missing a thought_signature"):
         await collect(openai_llm(rec), [Message(role="user", content="hi")])
+
+
+async def test_openai_rate_limit_and_timeout_are_marked_for_the_fallback() -> None:
+    rec = Recorder(httpx2.Response(429, json={"error": {"message": "quota", "type": "rate_limit_error"}}))
+    with pytest.raises(LLMError) as busy:
+        await collect(openai_llm(rec), [Message(role="user", content="hi")])
+    assert busy.value.retryable and not busy.value.slow
+
+    def hang(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("no bytes", request=request)
+
+    with pytest.raises(LLMError, match="too long") as slow:
+        await collect(openai_llm(hang), [Message(role="user", content="hi")])  # type: ignore[arg-type]
+    assert slow.value.slow and slow.value.retryable

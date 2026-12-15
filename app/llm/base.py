@@ -50,13 +50,15 @@ class LLMError(Exception):
     """The model provider failed. `message` is safe to show the user.
 
     `retryable` marks failures that pass on their own (rate limits, an overloaded service),
-    so a caller may wait and try again or switch to a fallback model.
+    so a caller may wait and try again or switch to a fallback model. `slow` marks a timeout:
+    worth trying another model, but not worth waiting on the same one again.
     """
 
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
+    def __init__(self, message: str, *, retryable: bool = False, slow: bool = False) -> None:
         super().__init__(message)
         self.message = message
-        self.retryable = retryable
+        self.retryable = retryable or slow
+        self.slow = slow
 
 
 class LLM(Protocol):

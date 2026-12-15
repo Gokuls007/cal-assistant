@@ -119,7 +119,7 @@ async def test_chat_streams_events_in_order(api, cal, http) -> None:
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("text/event-stream")
     fs = frames(res.text)
-    assert types(fs) == ["status", "bookings", "status", "text", "done"]
+    assert types(fs) == ["status", "bookings", "status", "text", "suggest", "done"]
     assert of(fs, "status")[1]["state"] == "done"
     assert "Voice (Focused mode)" in rt.llm.calls[0][0]
 

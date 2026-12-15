@@ -45,6 +45,7 @@ class Session:
     event_types: list[EventType] | None = None
     event_types_at: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one turn or action at a time
+    contacts: dict[str, Any] = field(default_factory=lambda: {"at": 0.0, "items": []})  # for email suggestions
 
     def cached_event_types(self) -> list[EventType] | None:
         """Event types if fetched in the last 5 minutes."""

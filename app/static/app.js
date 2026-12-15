@@ -381,12 +381,18 @@ function speakable(text) {
     .replace(/\s+/g, ' ').trim();
 }
 
+// Words that end hands-free mode when said on their own.
+const STOP_WORDS = /^(?:ok(?:ay)?[,\s]+)?(?:stop(?: listening| talking)?|end(?: hands[- ]free)?|that'?s all|that is all|goodbye|bye|i'?m done|never ?mind|cancel hands[- ]free)[.!\s]*(?:thanks?(?: you)?)?[.!\s]*$/i;
+const MAX_MISSES = 3; // silent rounds in a row before hands-free pauses
+
 const voice = (() => {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
-  const mic = $('#mic'), speakBtn = $('#speak');
+  const mic = $('#mic'), speakBtn = $('#speak'), hfBtn = $('#handsfree'), bar = $('#hfbar'), barState = $('#hfstate');
+  const PLACEHOLDER = 'Book, move or cancel a meeting…';
   let on = store.get('cal.speak') === '1' && !!synth;
   let rec = null, base = '';
+  let free = false, misses = 0, resumeTimer = null;
 
   function paintSpeaker() {
     speakBtn.setAttribute('aria-pressed', String(on));
@@ -395,31 +401,70 @@ const voice = (() => {
     speakBtn.setAttribute('aria-label', what);
     speakBtn.title = Recognition ? what : `${what}. Voice input needs Chrome or Edge; this browser has no speech recognition, so the mic is hidden.`;
   }
+  function state(name, label) {
+    if (!free) return;
+    bar.dataset.state = name;
+    barState.textContent = label;
+  }
   function hush() { if (synth) synth.cancel(); }
-  function say(text) {
-    if (!on || !synth || !text) return;
+  function say(text, then, force = false) {
+    if (!(on || free || force) || !synth || !text) { if (then) then(); return; }
     hush();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = navigator.language || 'en-US';
     u.rate = mode === 'fun' ? 1.05 : 1;
+    if (then) {
+      // Chrome sometimes never fires onend on long utterances: fall back on a generous estimate.
+      let fired = false;
+      const done = () => { if (!fired) { fired = true; clearTimeout(guard); then(); } };
+      const guard = setTimeout(done, 4000 + text.length * 90);
+      u.onend = u.onerror = done;
+    }
+    state('speaking', 'Speaking…');
     synth.speak(u);
   }
+  // Hands-free: listen again once the reply has been read out.
+  function resume() {
+    clearTimeout(resumeTimer);
+    if (!free) return;
+    resumeTimer = setTimeout(() => { if (free && !busy && !rec) start(); }, 350);
+  }
   function speakTurn(turn) {
-    if (!on) return;
+    if (!(on || free)) return;
     const words = turn.spoken.map(speakable).filter(Boolean).join(' ');
-    say(words || speakable(turn.summary) || speakable(turn.failed));
+    say(words || speakable(turn.summary) || speakable(turn.failed), free ? resume : null);
   }
   function stopListening() { if (rec) rec.stop(); }
-  function listen() {
+
+  function setFree(value, note) {
+    free = value && !!Recognition;
+    clearTimeout(resumeTimer);
+    hfBtn.setAttribute('aria-pressed', String(free));
+    hfBtn.setAttribute('aria-label', free ? 'End hands-free conversation' : 'Hands-free conversation');
+    bar.hidden = !free;
+    misses = 0;
+    if (free) { hush(); state('listening', 'Listening…'); if (!busy) start(); }
+    else {
+      if (rec) { rec.onend = null; rec.abort(); finish(); }
+      if (note) { input.placeholder = note; setTimeout(() => { input.placeholder = PLACEHOLDER; }, 5000); }
+    }
+  }
+  function finish() {
+    rec = null;
+    mic.classList.remove('on'); mic.setAttribute('aria-pressed', 'false'); mic.setAttribute('aria-label', 'Speak a message');
+  }
+
+  function start() {
     hush();
-    if (rec) return stopListening();
+    if (rec) return;
     rec = new Recognition();
     rec.lang = navigator.language || 'en-US';
     rec.interimResults = true;
     rec.continuous = false;
-    base = input.value.trim() ? input.value.trim() + ' ' : '';
-    let finalText = '';
+    base = !free && input.value.trim() ? input.value.trim() + ' ' : '';
+    let finalText = '', blocked = false;
     mic.classList.add('on'); mic.setAttribute('aria-pressed', 'true'); mic.setAttribute('aria-label', 'Stop listening');
+    state('listening', 'Listening…');
     rec.onresult = e => {
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -431,22 +476,50 @@ const voice = (() => {
     rec.onerror = e => {
       const why = { 'not-allowed': 'Microphone access is blocked. Allow it in the address bar and try again.',
         'service-not-allowed': 'Microphone access is blocked. Allow it in the address bar and try again.',
-        'no-speech': "I didn't hear anything. Click the mic and try again.",
+        'no-speech': free ? '' : "I didn't hear anything. Click the mic and try again.",
         'audio-capture': 'No microphone found.',
         'network': "Speech recognition couldn't reach its service." }[e.error];
+      if (e.error !== 'no-speech' && e.error !== 'aborted') blocked = true;
       if (why) input.placeholder = why;
     };
     rec.onend = () => {
-      rec = null;
-      mic.classList.remove('on'); mic.setAttribute('aria-pressed', 'false'); mic.setAttribute('aria-label', 'Speak a message');
-      const text = (base + finalText).trim();
-      if (finalText.trim() && !busy) { input.value = ''; autosize(); send(text); }
-      setTimeout(() => { input.placeholder = 'Book, move or cancel a meeting…'; }, 4000);
+      finish();
+      const heard = finalText.trim(), text = (base + finalText).trim();
+      if (free && blocked) { setFree(false, input.placeholder); return; }
+      if (free && STOP_WORDS.test(heard)) {
+        input.value = ''; autosize();
+        setFree(false);
+        say('Okay, hands-free is off.', null, true);
+        return;
+      }
+      if (heard && !busy) {
+        misses = 0;
+        input.value = ''; autosize();
+        state('thinking', 'Thinking…');
+        send(text);
+      } else if (free) {
+        input.value = ''; autosize();
+        if (++misses >= MAX_MISSES) setFree(false, "Hands-free paused: I didn't hear anything.");
+        else resume();
+      }
+      if (!free) setTimeout(() => { input.placeholder = PLACEHOLDER; }, 4000);
     };
-    try { rec.start(); } catch (e) { rec = null; mic.classList.remove('on'); }
+    try { rec.start(); } catch (e) { finish(); }
+  }
+  function listen() {
+    if (free) { setFree(false); return; } // the mic ends hands-free instead of fighting it
+    hush();
+    if (rec) return stopListening();
+    start();
   }
 
-  if (Recognition) { mic.hidden = false; mic.addEventListener('click', listen); }
+  if (Recognition) {
+    mic.hidden = false; mic.addEventListener('click', listen);
+    hfBtn.hidden = false; hfBtn.addEventListener('click', () => setFree(!free));
+    $('#hfEnd').addEventListener('click', () => setFree(false));
+    // Chrome stops recognition in background tabs; end cleanly rather than loop on errors.
+    document.addEventListener('visibilitychange', () => { if (document.hidden && free) setFree(false, 'Hands-free ended when the tab was hidden.'); });
+  }
   if (synth) {
     speakBtn.addEventListener('click', () => { on = !on; store.set('cal.speak', on ? '1' : '0'); if (!on) hush(); paintSpeaker(); });
     paintSpeaker();
@@ -455,7 +528,7 @@ const voice = (() => {
   } else {
     speakBtn.disabled = true; speakBtn.title = "This browser can't read replies aloud.";
   }
-  return { hush, speakTurn, stopListening };
+  return { hush, speakTurn, stopListening, setFree, isFree: () => free, stopWords: STOP_WORDS };
 })();
 
 // ---------------------------------------------------------------- header and side panel
@@ -876,6 +949,7 @@ const palette = (() => {
     { label: 'Clear part of my day…', hint: 'Cancel several', run: fill('Clear my ') },
     { label: 'Set out of office…', hint: 'Time off', run: fill("I'm out of office on ") },
     { label: mode === 'fun' ? 'Switch to Focused tone' : 'Switch to Fun tone', hint: 'Tone', run: () => setMode(mode === 'fun' ? 'focused' : 'fun') },
+    ...(!$('#handsfree').hidden ? [{ label: voice.isFree() ? 'End hands-free conversation' : 'Start hands-free conversation', hint: 'Voice', run: () => voice.setFree(!voice.isFree()) }] : []),
     ...(!$('#speak').hidden && !$('#speak').disabled ? [{ label: 'Toggle reading replies aloud', hint: 'Voice', run: () => $('#speak').click() }] : []),
     { label: `Theme: switch from ${theme.get()}`, hint: 'Look', run: () => theme.next() },
     ...('Notification' in window ? [{ label: 'Toggle meeting reminders', hint: 'Notifications', run: () => $('#bell').click() }] : []),
@@ -930,7 +1004,7 @@ function newChat() {
   try { localStorage.removeItem(logKey()); } catch (e) { /* private mode */ }
   chatLog = [];
   sessionId = newId(); store.set('cal.session', sessionId);
-  voice.hush(); voice.stopListening();
+  voice.hush(); voice.setFree(false); voice.stopListening();
   cards.clear();
   log.querySelectorAll('.msg, .restored').forEach(x => x.remove());
   $('#empty').hidden = false;
@@ -959,7 +1033,7 @@ input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey &&
 $('#composer').addEventListener('submit', e => { e.preventDefault(); submit(); });
 document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette.open(); return; }
-  if (e.key === 'Escape') { if (palette.isOpen()) palette.close(); else if (details.isOpen()) details.close(); else if (week.isOpen()) week.close(); }
+  if (e.key === 'Escape') { if (voice.isFree()) voice.setFree(false); else if (palette.isOpen()) palette.close(); else if (details.isOpen()) details.close(); else if (week.isOpen()) week.close(); }
 });
 $('#newChat').addEventListener('click', () => { if (!busy) newChat(); });
 $('#railBtn').addEventListener('click', () => { const o = rail.classList.toggle('open'); $('#railBtn').setAttribute('aria-expanded', String(o)); });
@@ -977,5 +1051,5 @@ loadMe();
 loadUpcoming();
 
 // for tests and debugging in the console
-window.calAssistant = { md, plain, speakable, cardSummary, week, palette, details, soon, mode: () => mode, replay: events => { const t = new Turn(botEl(), null, null); for (const [k, d] of events) t.handle(k, d); t.stopTyping(); return t; } };
+window.calAssistant = { md, plain, speakable, cardSummary, week, palette, details, soon, voice, mode: () => mode, replay: events => { const t = new Turn(botEl(), null, null); for (const [k, d] of events) t.handle(k, d); t.stopTyping(); return t; } };
 }

@@ -155,6 +155,17 @@ textarea:placeholder-shown{overflow:hidden;white-space:nowrap;text-overflow:elli
 .mic.on{color:var(--bad);background:var(--badbg)}
 .mic.on::after{content:"";position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;background:#e5484d;animation:pulse 1s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.35;transform:scale(1.35)}}
+.mic.hf[aria-pressed="true"]{color:#fff;background:var(--grad)}
+.hfbar{display:flex;align-items:center;gap:10px;margin:0 6px 8px;padding:7px 8px 7px 12px;border:1px solid var(--line);border-radius:12px;background:var(--solid);font-size:13.5px;box-shadow:var(--shadow);animation:pop .18s ease-out}
+.hfbar[hidden]{display:none}
+.hfdot{width:9px;height:9px;border-radius:50%;background:var(--acc);flex:none}
+.hfbar[data-state="listening"] .hfdot{background:#e5484d;animation:pulse 1s ease-in-out infinite}
+.hfbar[data-state="thinking"] .hfdot{background:var(--mute);animation:pulse 1.4s ease-in-out infinite}
+.hfbar[data-state="speaking"] .hfdot{background:var(--ok,#30a46c);animation:pulse .7s ease-in-out infinite}
+#hfstate{font-weight:600}
+.hfhint{color:var(--mute);font-size:12.5px}
+.hfbar button{margin-left:auto;min-height:28px;font-size:12.5px;padding:0 10px}
+@media (max-width:560px){.hfhint{display:none}}
 .hint{font-size:12.5px;color:var(--mute);margin-top:6px;padding-left:6px}
 
 /* ------------------------------------------------ upcoming: a day timeline */

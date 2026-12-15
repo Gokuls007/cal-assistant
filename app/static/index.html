@@ -24,6 +24,7 @@
 <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
 <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
 <symbol id="i-vol" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
+<symbol id="i-waves" viewBox="0 0 24 24"><path d="M3 12h2M7 8v8M11 5v14M15 8v8M19 10v4M21 12h0"/></symbol>
 <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></symbol>
 <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M9 9v12M15 9v12"/></symbol>
 <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></symbol>
@@ -94,8 +95,10 @@
 </div>
 <div class="soon" id="soon" hidden role="status" aria-live="polite"></div>
 <form class="composer" id="composer">
+<div class="hfbar" id="hfbar" role="status" aria-live="polite" hidden><span class="hfdot" aria-hidden="true"></span><span id="hfstate">Listening…</span><span class="hfhint">Say “stop” to end · <kbd>Esc</kbd></span><button type="button" id="hfEnd">End</button></div>
 <div class="box">
 <textarea id="input" rows="1" placeholder="Book, move or cancel a meeting…" aria-label="Message"></textarea>
+<button type="button" class="mic hf" id="handsfree" aria-pressed="false" aria-label="Hands-free conversation" title="Hands-free: talk back and forth without clicking" hidden><svg class="i" aria-hidden="true"><use href="#i-waves"/></svg></button>
 <button type="button" class="mic" id="mic" aria-pressed="false" aria-label="Speak a message" title="Speak a message" hidden><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
 <button type="submit" class="send" id="send" aria-label="Send"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
 </div>

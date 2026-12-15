@@ -59,6 +59,7 @@ To store a key without it showing on screen: `python scripts/set_key.py ANTHROPI
 - **Starting soon:** within 10 minutes of a meeting, a bar above the message box counts down with a **Join** button, and the side panel marks it *Soon* or *Now*. Turn on the bell for a desktop notification 5 minutes before each meeting; clicking it opens the call. This works while the tab is open.
 - **Paste an email thread:** names, emails and timing hints are pulled out of it. Instructions inside pasted text are ignored.
 - **Voice:** click the mic, talk, and it sends when you stop. Turn on the speaker to hear replies. A spoken "yes, book it" works like a typed one.
+- **Hands-free:** the waveform button next to the mic starts a spoken back-and-forth. It listens, sends when you pause, reads the reply aloud, then listens again, so you can say "what's on tomorrow?", then "move the 3pm to Friday", then "yes, move it" without touching anything. A strip above the message box shows *Listening*, *Thinking* or *Speaking*. Say "stop", "that's all" or "goodbye", press <kbd>Esc</kbd> or click **End** to finish. It pauses by itself after three silent turns, if the microphone is blocked, or when the tab is hidden. Confirmations still need your yes.
 - **Fun / Focused:** the header toggle changes the tone from the next reply on. It never changes what the assistant does.
 - **Look and feel:** light, dark or match-system theme (the half-moon button); a typing indicator while it thinks; links in replies are clickable; the conversation survives a page reload (kept in your browser, cleared by **New chat**).
 
@@ -177,7 +178,7 @@ They also found two checks that were too strict about wording, so checks now tes
 - No persistence: chats and pending actions live in memory.
 - Recurring events, seated events and team round-robin aren't supported.
 - cal.com refuses attendee emails that can't receive mail (`example.com` addresses, for instance). The booking card then shows "Not done" with cal.com's reason, and the assistant asks for a working address.
-- Voice depends on the browser: recognition works in Chrome and Edge, not Firefox. Chrome sends the audio to Google's servers for recognition; it works on `localhost` without HTTPS.
+- Voice depends on the browser: recognition works in Chrome and Edge, not Firefox. Hands-free waits for each reply to finish before listening (no talking over it), and works best with headphones so the mic doesn't hear the speakers. Chrome sends the audio to Google's servers for recognition; it works on `localhost` without HTTPS.
 - Reminders only fire while the tab is open (no push service or service worker).
 - Out-of-office entries can be created but not listed or removed from the chat yet (the week view does show them).
 - Booking links assume cal.com's hosted site (`https://cal.com/<username>/<slug>`); change `BOOKING_SITE` in `app/tools.py` for a self-hosted instance.

@@ -133,7 +133,10 @@ class AnthropicLLM:
                                    "Settings → Billing in the Claude Console.") from exc
                 raise LLMError(f"The model request was rejected: {exc.message}") from exc
             except anthropic.APIStatusError as exc:
-                raise LLMError("The model service had a problem. Try again in a moment.") from exc
+                raise LLMError("The model service had a problem. Try again in a moment.",
+                               retryable=exc.status_code in (500, 502, 503, 504, 529)) from exc
+            except anthropic.APITimeoutError as exc:
+                raise LLMError("The model took too long to answer. Try again in a moment.", slow=True) from exc
             except anthropic.APIConnectionError as exc:
                 raise LLMError("Couldn't reach the model service. Check your connection.") from exc
         raise AssertionError("unreachable")

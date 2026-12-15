@@ -8,6 +8,7 @@ pydantic==2.14.4
 pydantic-settings==2.16.4
 python-dotenv==1.2.4
 tzdata==2026.6
+mcp==2.3.0
 
 # Tests
 pytest==9.2.0

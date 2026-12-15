@@ -64,6 +64,36 @@ To store a key without it showing on screen: `python scripts/set_key.py ANTHROPI
 
 The **Upcoming** panel shows the next 14 days as a timeline and refreshes after every change and once a minute. When the app opens, a **briefing** sums up your day ("1 meeting left today, next at 3:00 PM. Longest free block: 10:30 AM–3 PM."). It's computed from your bookings in code, without the LLM, so it's instant and never makes things up.
 
+## Use it from Claude Desktop, Claude Code or any MCP client
+
+The same tools also run as an [MCP](https://modelcontextprotocol.io) server, so another agent can check your calendar and book for you:
+
+```bash
+python -m app.mcp_server          # stdio; reads CAL_API_KEY from .env, needs no LLM key
+```
+
+Claude Code: `claude mcp add cal-assistant --env PYTHONPATH=/path/to/cal-assistant -- /path/to/cal-assistant/.venv/bin/python -m app.mcp_server`
+
+Claude Desktop (`claude_desktop_config.json`; on Windows use `.venv\\Scripts\\python.exe`):
+
+```json
+{
+  "mcpServers": {
+    "cal-assistant": {
+      "command": "/path/to/cal-assistant/.venv/bin/python",
+      "args": ["-m", "app.mcp_server"],
+      "env": { "PYTHONPATH": "/path/to/cal-assistant" }
+    }
+  }
+}
+```
+
+It exposes `get_calendar_context` (today, your timezone, a two-week date table and your event types), the nine chat tools, and `confirm_action`. It runs the same handlers as the chat, so every check is the same. The confirmation rule still holds:
+
+- `propose_*` tools change nothing. They return the exact details (`When`, `With`, `Type`, ...) and an `action_id`.
+- `confirm_action` is marked destructive. If the client supports **elicitation**, the server shows *you* a yes/no form with those details and runs only on yes; a "no" dismisses the action. Clients without elicitation fall back on their own tool-approval prompt, so keep `confirm_action` on "ask every time".
+- Each action still runs once, expires after 10 minutes and re-checks the slot first.
+
 ## How it works
 
 ```
@@ -78,8 +108,9 @@ The **Upcoming** panel shows the next 14 days as a timeline and refreshes after 
     │  tool calls                    ▲
     ▼                                │ tool results (compact JSON)
  Tools (app/tools.py) ──► cal.com API v2 (app/calcom.py)
-    │
-    └─ propose_* ──► pending action (app/actions.py) ──► confirm card
+    │  ▲
+    │  └── MCP server (app/mcp_server.py) ◄── Claude Desktop / Claude Code / any MCP client
+    └─ propose_* ──► pending action (app/actions.py) ──► confirm card (or MCP yes/no form)
 ```
 
 - **One hand-written loop.** Each turn calls the model with ten tools, runs every tool call, feeds the results back and repeats until it answers (at most 8 rounds). Read tools (including `draft_times_email`) run straight away; `propose_booking`, `propose_reschedule`, `propose_cancel`, `propose_cancel_many` and `propose_out_of_office` only create a pending action.
@@ -92,6 +123,7 @@ The **Upcoming** panel shows the next 14 days as a timeline and refreshes after 
 
 - **Confirm cards over "are you sure?" text.** A card shows exactly what will be sent, and clicking it doesn't go through the model at all.
 - **Hand-written loop, no agent framework.** Under 200 lines a reviewer can read in one file. Swapping providers is an adapter, not a rewrite.
+- **MCP instead of a multi-agent framework.** Frameworks such as CrewAI would own the loop, the streaming and the tool calls, and the confirmation gate would have to live inside them. Exposing the tools over MCP goes the other way: any agent can use the calendar, and the gate stays in this code.
 - **In-memory sessions.** No database to set up; a restart starts every chat fresh. Fine for one user.
 - **Browser speech.** The Web Speech API is free and needs no extra keys. Recognition quality and availability depend on the browser.
 - **Streaming over SSE with `fetch`.** EventSource can't POST. A turn runs in a server task, so a confirmed action finishes even if the tab closes.
@@ -104,7 +136,7 @@ python scripts/smoke_test.py            # live, read-only: profile, event types,
 python scripts/smoke_test.py --write    # also books, moves and cancels one meeting tomorrow (emails you)
 ```
 
-The unit tests cover the cal.com client (URLs, headers, versions, pagination, retries), time handling (DST, the date table), the tools and the confirmation gate, both LLM adapters against their real SDKs, the agent loop and the HTTP routes.
+The unit tests cover the cal.com client (URLs, headers, versions, pagination, retries), time handling (DST, the date table), the tools and the confirmation gate, both LLM adapters against their real SDKs, the agent loop, the HTTP routes and the MCP server (through the real MCP client, on both the older and the newer protocol, including accept, decline and cancel on the approval form).
 
 ### Agent evals
 

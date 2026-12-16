@@ -261,6 +261,27 @@ async def test_gemini_thought_signature_is_sent_back() -> None:
     assert sent["extra_content"] == signature and sent["id"] == "g1"
 
 
+async def test_gemini_tool_call_without_signature_gets_the_placeholder() -> None:
+    """A tool call written by another model (a fallback) has no signature; Gemini 3 rejects the
+    request unless every earlier call carries one, so the documented placeholder is added."""
+    rec = Recorder(openai_stream())
+    llm = openai_llm(rec, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
+    await collect(llm, HISTORY)
+    calls = rec.body(0)["messages"][2]["tool_calls"]
+    assert all(c["extra_content"] == {"google": {"thought_signature": "skip_thought_signature_validator"}}
+               for c in calls)
+    assert "extra_content" not in to_openai_messages("S", HISTORY)[2]["tool_calls"][0]  # other providers: untouched
+
+
+async def test_signature_rejection_moves_on_to_the_next_model() -> None:
+    body = [{"error": {"code": 400, "message": "Function call is missing a thought_signature in functionCall parts.",
+                       "status": "INVALID_ARGUMENT"}}]
+    rec = Recorder(httpx2.Response(400, json=body))
+    with pytest.raises(LLMError) as info:
+        await collect(openai_llm(rec), [Message(role="user", content="hi")])
+    assert info.value.slow and info.value.retryable
+
+
 async def test_gemini_error_list_is_unwrapped() -> None:
     rec = Recorder(httpx2.Response(400, json=[{"error": {"code": 400, "message": "Function call is missing a thought_signature",
                                                          "status": "INVALID_ARGUMENT"}}]))

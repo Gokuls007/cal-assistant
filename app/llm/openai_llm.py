@@ -25,7 +25,23 @@ def to_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
                                               "parameters": t["parameters"]}} for t in tools]
 
 
-def to_openai_messages(system: str, messages: list[Message]) -> list[dict[str, Any]]:
+# Gemini 3 wants a thought signature on every earlier tool call. Calls written by another model
+# (a fallback, or an older Gemini) have none; Google documents this placeholder for that case.
+SKIP_SIGNATURE = "skip_thought_signature_validator"
+
+
+def with_signature(extra: dict[str, Any] | None) -> dict[str, Any]:
+    """Copy of a tool call's extra fields with a Gemini thought signature, adding the placeholder if missing."""
+    out = dict(extra or {})
+    content = dict(out.get("extra_content") or {})
+    google = dict(content.get("google") or {})
+    google.setdefault("thought_signature", SKIP_SIGNATURE)
+    content["google"] = google
+    out["extra_content"] = content
+    return out
+
+
+def to_openai_messages(system: str, messages: list[Message], *, gemini: bool = False) -> list[dict[str, Any]]:
     """Neutral history -> Chat Completions messages, system first."""
     out: list[dict[str, Any]] = [{"role": "system", "content": system}]
     for m in messages:
@@ -34,7 +50,7 @@ def to_openai_messages(system: str, messages: list[Message]) -> list[dict[str, A
         elif m.role == "assistant":
             msg: dict[str, Any] = {"role": "assistant", "content": m.content or None}
             if m.tool_calls:
-                msg["tool_calls"] = [{**(c.extra or {}), "id": c.id, "type": "function",
+                msg["tool_calls"] = [{**(with_signature(c.extra) if gemini else (c.extra or {})), "id": c.id, "type": "function",
                                       "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
                                      for c in m.tool_calls]
             elif not m.content:
@@ -78,6 +94,7 @@ class OpenAILLM:
         self.model = model
         self._client = client or openai.AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=CALL_TIMEOUT, max_retries=0)
         self._send_temperature = True
+        self.gemini = model.lower().startswith("gemini") or "generativelanguage" in str(self._client.base_url)
 
     async def complete(
         self,
@@ -86,7 +103,7 @@ class OpenAILLM:
         tools: list[dict[str, Any]],
         on_text: TextCallback | None = None,
     ) -> LLMResponse:
-        params: dict[str, Any] = {"model": self.model, "messages": to_openai_messages(system, messages),
+        params: dict[str, Any] = {"model": self.model, "messages": to_openai_messages(system, messages, gemini=self.gemini),
                                   "tools": to_openai_tools(tools), "stream": True}
         try:
             try:
@@ -103,7 +120,9 @@ class OpenAILLM:
         except openai.RateLimitError as exc:
             raise LLMError("The model is rate-limited right now. Try again in a moment.", retryable=True) from exc
         except openai.BadRequestError as exc:
-            raise LLMError(f"The model request was rejected: {error_text(exc)}") from exc
+            text = error_text(exc)
+            # This model can't read tool calls another model wrote: let the next model answer instead.
+            raise LLMError(f"The model request was rejected: {text}", slow="thought_signature" in text) from exc
         except openai.APIStatusError as exc:
             raise LLMError("The model service had a problem. Try again in a moment.",
                            retryable=exc.status_code in (500, 502, 503, 504, 529)) from exc

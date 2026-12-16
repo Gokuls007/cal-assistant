@@ -1,4 +1,4 @@
-// Cal assistant front end: renders the agent's SSE events with the prototype's components.
+// Cal assistant front end: renders the agent's SSE events as chat messages, cards and chips.
 // Model output is always escaped before any markup is added (see md()).
 'use strict';
 {

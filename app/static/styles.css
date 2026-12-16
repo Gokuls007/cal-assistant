@@ -1,4 +1,4 @@
-/* Cal assistant: the prototype's layout with a bolder skin (gradient header, glass cards,
+/* Cal assistant styles: chat layout, glass cards, a day timeline and voice mode.
    a day timeline). Light and dark themes share these tokens through light-dark(). */
 :root{
   color-scheme:light dark;

@@ -51,12 +51,15 @@ class LLMError(Exception):
 
     `retryable` marks failures that pass on their own (rate limits, an overloaded service),
     so a caller may wait and try again or switch to a fallback model. `slow` marks a timeout:
-    worth trying another model, but not worth waiting on the same one again.
+    worth trying another model, but not worth waiting on the same one again. `retry_after` is
+    how long the provider said to wait, in seconds, when it said (a used-up daily quota says hours).
     """
 
-    def __init__(self, message: str, *, retryable: bool = False, slow: bool = False) -> None:
+    def __init__(self, message: str, *, retryable: bool = False, slow: bool = False,
+                 retry_after: float | None = None) -> None:
         super().__init__(message)
         self.message = message
+        self.retry_after = retry_after
         self.retryable = retryable or slow
         self.slow = slow
 

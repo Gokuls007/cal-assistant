@@ -282,6 +282,18 @@ async def test_signature_rejection_moves_on_to_the_next_model() -> None:
     assert info.value.slow and info.value.retryable
 
 
+async def test_gemini_daily_quota_says_how_long_to_wait() -> None:
+    body = [{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message":
+                       "Generate content requests per day limit exceeded on Free Tier.\nPlease retry in 5h14m41.59s."}}]
+    with pytest.raises(LLMError) as info:
+        await collect(openai_llm(Recorder(httpx2.Response(429, json=body))), [Message(role="user", content="hi")])
+    assert info.value.retryable and info.value.retry_after == pytest.approx(5 * 3600 + 14 * 60 + 41.59)
+    body[0]["error"]["message"] = "Per-minute limit. Please retry in 41.5s."
+    with pytest.raises(LLMError) as info:
+        await collect(openai_llm(Recorder(httpx2.Response(429, json=body))), [Message(role="user", content="hi")])
+    assert info.value.retry_after == pytest.approx(41.5)
+
+
 async def test_gemini_error_list_is_unwrapped() -> None:
     rec = Recorder(httpx2.Response(400, json=[{"error": {"code": 400, "message": "Function call is missing a thought_signature",
                                                          "status": "INVALID_ARGUMENT"}}]))

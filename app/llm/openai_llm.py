@@ -7,6 +7,7 @@ particular) reject a custom `temperature`; we then retry once without it and sto
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import openai
@@ -73,6 +74,20 @@ def error_text(exc: openai.APIStatusError) -> str:
     return exc.message
 
 
+def retry_after(exc: openai.APIStatusError) -> float | None:
+    """Seconds the provider asked us to wait: Gemini writes "Please retry in 5h14m41.5s"."""
+    text = str(exc.body) if exc.body else ""
+    match = re.search(r"retry in ((?:\d+h)?(?:\d+m)?(?:[\d.]+s)?)", text)
+    if match and match.group(1):
+        parts = {unit: number for number, unit in re.findall(r"([\d.]+)([hms])", match.group(1))}
+        return float(parts.get("h", 0)) * 3600 + float(parts.get("m", 0)) * 60 + float(parts.get("s", 0))
+    header = exc.response.headers.get("retry-after") if exc.response is not None else None
+    try:
+        return float(header) if header else None
+    except ValueError:
+        return None
+
+
 def parse_arguments(raw: str) -> tuple[dict[str, Any], str | None]:
     """Tool-call arguments string -> (dict, error)."""
     try:
@@ -118,7 +133,8 @@ class OpenAILLM:
         except openai.NotFoundError as exc:
             raise LLMError(f"The API doesn't know the model '{self.model}'.") from exc
         except openai.RateLimitError as exc:
-            raise LLMError("The model is rate-limited right now. Try again in a moment.", retryable=True) from exc
+            raise LLMError("The model is rate-limited right now. Try again in a moment.", retryable=True,
+                           retry_after=retry_after(exc)) from exc
         except openai.BadRequestError as exc:
             text = error_text(exc)
             # This model can't read tool calls another model wrote: let the next model answer instead.
